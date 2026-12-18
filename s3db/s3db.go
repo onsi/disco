@@ -7,12 +7,11 @@ import (
 	"io"
 	"time"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/awserr"
-	"github.com/aws/aws-sdk-go/aws/credentials"
-	"github.com/aws/aws-sdk-go/aws/request"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/onsi/disco/config"
 )
 
@@ -26,7 +25,7 @@ type S3DBInt interface {
 }
 
 type S3DB struct {
-	svc *s3.S3
+	svc *s3.Client
 
 	bucket string
 	env    string
@@ -34,15 +33,15 @@ type S3DB struct {
 
 func NewS3DB() (*S3DB, error) {
 	conf := config.LoadConfig()
-	sess, err := session.NewSession(&aws.Config{
-		Region:      aws.String(conf.AWSRegion),
-		Credentials: credentials.NewStaticCredentials(conf.AWSAccessKey, conf.AWSSecretKey, ""),
-	})
+	awsConf, err := awsconfig.LoadDefaultConfig(context.Background(),
+		awsconfig.WithRegion(conf.AWSRegion),
+		awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(conf.AWSAccessKey, conf.AWSSecretKey, "")),
+	)
 	if err != nil {
 		return nil, err
 	}
 	return &S3DB{
-		svc:    s3.New(sess),
+		svc:    s3.NewFromConfig(awsConf),
 		bucket: conf.AWSS3Bucket,
 		env:    conf.Env,
 	}, nil
@@ -52,17 +51,17 @@ func (s3db *S3DB) FetchObject(okey string) ([]byte, error) {
 	key := s3db.env + "/" + okey
 	ctx, cancel := context.WithTimeout(context.Background(), TIMEOUT)
 	defer cancel()
-	resp, err := s3db.svc.GetObjectWithContext(ctx, &s3.GetObjectInput{
+	resp, err := s3db.svc.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(s3db.bucket),
 		Key:    aws.String(key),
 	})
 	if err != nil {
-		if aerr, ok := err.(awserr.Error); ok {
-			if aerr.Code() == s3.ErrCodeNoSuchKey {
-				return nil, ErrObjectNotFound
-			} else if aerr.Code() == request.CanceledErrorCode {
-				return nil, ErrTimeout
-			}
+		var noSuchKey *types.NoSuchKey
+		if errors.As(err, &noSuchKey) {
+			return nil, ErrObjectNotFound
+		}
+		if isCanceled(err) {
+			return nil, ErrTimeout
 		}
 		return nil, err
 	}
@@ -74,17 +73,17 @@ func (s3db *S3DB) PutObject(okey string, data []byte) error {
 	key := s3db.env + "/" + okey
 	ctx, cancel := context.WithTimeout(context.Background(), TIMEOUT)
 	defer cancel()
-	_, err := s3db.svc.PutObjectWithContext(ctx, &s3.PutObjectInput{
+	_, err := s3db.svc.PutObject(ctx, &s3.PutObjectInput{
 		Bucket: aws.String(s3db.bucket),
 		Key:    aws.String(key),
-		Body:   aws.ReadSeekCloser(bytes.NewReader(data)),
+		Body:   bytes.NewReader(data),
 	})
-	if err != nil {
-		if aerr, ok := err.(awserr.Error); ok {
-			if aerr.Code() == request.CanceledErrorCode {
-				return ErrTimeout
-			}
-		}
+	if isCanceled(err) {
+		return ErrTimeout
 	}
 	return err
+}
+
+func isCanceled(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
