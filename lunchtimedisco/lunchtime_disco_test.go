@@ -366,7 +366,7 @@ var _ = Describe("LunchtimeDisco", func() {
 			Eventually(le).Should(HaveSubject("Set Games - John Player <john@example.com>: A,E,M"))
 			Ω(le()).Should(BeFrom(conf.LunchtimeDiscoEmail))
 			Ω(le()).Should(BeSentTo(conf.BossEmail))
-			Ω(le()).Should(HaveText(ContainSubstring("I've set games for John Player : A,E,M")))
+			Ω(le()).Should(HaveText(ContainSubstring("I've set games for John Player <john@example.com>: A,E,M")))
 			Ω(le()).Should(HaveText(ContainSubstring("Comment: Might be late on Tuesday")))
 
 			By("...and we do see the player's games stored off")
@@ -398,7 +398,7 @@ var _ = Describe("LunchtimeDisco", func() {
 
 			By("the boss gets an acknowledgement email")
 			Eventually(le).Should(HaveSubject("Set Games - John Player Jr. <john@example.com>: E,M,B"))
-			Ω(le()).Should(HaveText(ContainSubstring("I've set games for John Player Jr. : E,M,B")))
+			Ω(le()).Should(HaveText(ContainSubstring("I've set games for John Player Jr. <john@example.com>: E,M,B")))
 			Ω(le()).Should(HaveText(ContainSubstring("Comment: I'm not late anymore")))
 
 			By("...and we do see the player's updates stored off")
@@ -420,7 +420,7 @@ var _ = Describe("LunchtimeDisco", func() {
 
 			By("the boss gets an acknowledgement email")
 			Eventually(le).Should(HaveSubject("Set Games - John Player Jr. <john@example.com>: No Games"))
-			Ω(le()).Should(HaveText(ContainSubstring("I've set games for John Player Jr. : No Games")))
+			Ω(le()).Should(HaveText(ContainSubstring("I've set games for John Player Jr. <john@example.com>: No Games")))
 			Ω(le()).Should(HaveText(ContainSubstring("Comment: I'm out, sorry")))
 			Eventually(disco.GetSnapshot).Should(HaveGameCount("B", 0))
 			Ω(disco.GetSnapshot().Participants[0]).Should(Equal(lunchtimedisco.LunchtimeParticipant{
@@ -437,7 +437,7 @@ var _ = Describe("LunchtimeDisco", func() {
 
 			By("the boss gets an acknowledgement email")
 			Eventually(le).Should(HaveSubject("Set Games - John Player Jr. <john@example.com>: No Games"))
-			Ω(le()).Should(HaveText(ContainSubstring("I've set games for John Player Jr. : No Games")))
+			Ω(le()).Should(HaveText(ContainSubstring("I've set games for John Player Jr. <john@example.com>: No Games")))
 			Ω(le()).ShouldNot(HaveText(ContainSubstring("Comment")))
 			By("and the user is no longer in the set of participants")
 			Ω(disco.GetSnapshot().Participants).Should(BeEmpty())

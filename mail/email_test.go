@@ -11,7 +11,7 @@ var _ = Describe("Email", func() {
 	It("can render a markdown formatted body", func() {
 		email := Email{}
 		email = email.WithBody(Markdown("# Hello\n\nThis is a *test*\n"))
-		Ω(email.Text).Should(Equal("Hello\n\nThis is a test\n"))
+		Ω(email.Text).Should(Equal("Hello\n\nThis is a test"))
 		Ω(email.HTML).Should(Equal("<h1>Hello</h1>\n\n<p>This is a <em>test</em></p>\n"))
 	})
 

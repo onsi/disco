@@ -5,10 +5,8 @@ import (
 	stdlibhtml "html"
 	"strings"
 
-	"github.com/client9/gospell/plaintext"
 	"github.com/gomarkdown/markdown"
 	"github.com/gomarkdown/markdown/html"
-	"github.com/gomarkdown/markdown/parser"
 )
 
 type Markdown string
@@ -53,17 +51,17 @@ func (e Email) String() string {
 	return fmt.Sprintf("From: %s on %s\nTo: %s\nCC: %s\nSubject: %s\nDebug Key: %s\n\n%s", e.From, e.Date, e.To, e.CC, e.Subject, e.DebugKey, e.Text)
 }
 
-func stripMarkdown(md Markdown) string {
-	var mdStripper, _ = plaintext.NewMarkdownText()
-	return string(mdStripper.Text([]byte(md)))
-}
+// Smartypants turns "1/2", "1/4" and "3/4" into fraction entities with the
+// fractions flag clear (setting it only selects a different fraction form), and
+// the dates in our emails look like fractions.
+var fractionEntities = strings.NewReplacer("&frac12;", "1/2", "&frac14;", "1/4", "&frac34;", "3/4")
 
 func renderMarkdown(md Markdown) string {
-	var mdParser = parser.NewWithExtensions(parser.CommonExtensions)
 	var htmlRenderer = html.NewRenderer(html.RendererOptions{
-		Flags: html.CommonFlags | html.HrefTargetBlank ^ html.SmartypantsFractions,
+		Flags: html.CommonFlags&^html.SmartypantsFractions | html.HrefTargetBlank,
 	})
-	return string(markdown.Render(mdParser.Parse([]byte(md)), htmlRenderer))
+	rendered := markdown.Render(newMarkdownParser().Parse([]byte(md)), htmlRenderer)
+	return fractionEntities.Replace(string(rendered))
 }
 
 func synthesizeReplyBodies(email Email, body any) (string, string) {
