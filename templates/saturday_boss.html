@@ -1,0 +1,19 @@
+{{define "saturday_boss"}}
+<!DOCTYPE html>
+<html>
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport"
+        content="target-densitydpi=device-dpi, width=device-width, user-scalable=no, maximum-scale=1, minimum-scale=1" />
+    <title>🪩 Southeast Denver Ultimate Frisbee</title>
+
+    <script>window.DATA = JSON.parse({{ .Saturday.JSONForBoss }})</script>
+</head>
+
+<body>
+    <div id="content"></div>
+</body>
+
+</html>
+{{end}}

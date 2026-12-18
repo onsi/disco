@@ -103,3 +103,17 @@ func BeOn(day time.Weekday, hour int, optionalMinute ...int) OmegaMatcher {
 		}
 	}, Equal(expected))
 }
+
+func HavePoll(poll bool) OmegaMatcher {
+	return HaveField("Poll", poll)
+}
+
+var countMarkers = []string{"We have quorum", "Players", "Total", "signed up so far", "missed your reply"}
+
+func HaveNoCounts() OmegaMatcher {
+	matchers := []OmegaMatcher{}
+	for _, marker := range countMarkers {
+		matchers = append(matchers, Not(ContainSubstring(marker)))
+	}
+	return HaveText(And(matchers...))
+}

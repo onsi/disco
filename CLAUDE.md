@@ -10,9 +10,10 @@ machines that invite players, count replies, and call game / no-game with the bo
 - `main.go` — wires everything. `ENV=PROD` gets real S3/outbox; anything else is DEV: fake outbox,
   fake in-memory DB seeded with sample snapshots (so the web pages have something to render), but
   the weather emoji cache still talks to real S3 under `DEV/`.
-- `saturdaydisco/` — the Saturday game. Email-only: players reply to the list, an LLM interprets
-  each reply into a head count (`interpreter.go`), the boss approves each outbound step by replying
-  `/approve`, `/deny`, `/delay N`, etc. Templates are `templates/*.tmpl.md` (markdown → HTML).
+- `saturdaydisco/` — the Saturday game. The boss drives it from a weekly dashboard
+  (`/saturday/:bossguid`) through the synchronous `HandleDashboardCommand`. The poll is off by
+  default; only in a poll week does an LLM interpret player replies into head counts
+  (`interpreter.go`). Templates are `templates/*.tmpl.md` (markdown → HTML).
 - `lunchtimedisco/` — the weekday lunchtime game. Players pick game slots on a web page
   (`/lunchtime/:guid`); the boss drives it from a separate boss page (`/lunchtime/:bossguid`).
   Its spec suite is the only one that drives a browser (Biloba).
@@ -44,14 +45,15 @@ everywhere. The invariants:
   replaces the single machine in place, so the old process stops before the new one loads state.
 - **Each disco is an actor.** `SaturdayDisco`/`LunchtimeDisco` embed their snapshot and own it from a
   single goroutine (`dance()`); everything else talks to it through channels (`commandC`,
-  `snapshotC`, `templateC`). After every alarm and every command the loop marshals the *entire*
+  `snapshotC`, `templateC`, and Saturday's `dashboardC`). After every alarm and every command the loop marshals the *entire*
   snapshot and `PutObject`s it. Never read or mutate snapshot fields outside that loop, and never
   add a second code path that writes a disco's key.
 - **Boot is the only read.** On startup each disco fetches its key: not found → fresh `reset()`;
   stale (from a previous week) → `reset()`; good → resume and re-arm the alarm at `NextEvent`
   (an overdue alarm fires right away). A fetch *error* or an *unmarshal error* emails the boss a
   `startup_error` and **refuses to start** — the process exits. Every boot also emails the boss a
-  `startup` message, so every deploy sends one.
+  `startup` message, so every deploy sends one. Saturday also backs up once at boot so the
+  dashboard link in that email persists.
 - **Snapshot schema changes must read old blobs.** The PROD blob was written by the previous
   build. Renaming/retyping a JSON field, or adding one whose zero value means something wrong,
   will either brick boot (unmarshal failure) or silently corrupt the week. Add fields so that the
@@ -119,6 +121,5 @@ restarting the machine (and emailing the boss) on its own.
 `make deploy` runs the suite, checks it compiles, then `flyctl deploy` (remote builder, `Dockerfile`).
 The deploy restarts the one machine: the discos reload from S3 and the boss gets startup emails.
 Fly health-checks `GET /healthz`, which deliberately touches nothing; never point a check at `/`, which
-renders through both discos and calls the weather API. Avoid deploying in the windows where an alarm is about to fire for a list email (Tuesday 6am,
-Thursday 2pm, Saturday morning for Saturday Disco); a boot after Thursday 2pm with the invite not yet
-sent aborts the week and hands it to the boss.
+renders through both discos and calls the weather API. Avoid deploying in the windows where an alarm is about to fire (Saturday Disco: Tuesday 6am
+for the boss's plan email, Thursday 2pm in a poll week, Friday 6am and Saturday 6am for the list).

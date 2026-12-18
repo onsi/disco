@@ -37,20 +37,24 @@ func (p Participant) IndentedRelevantEmails() string {
 type Participants []Participant
 
 func (p Participants) UpdateCount(address mail.EmailAddress, count int, relevantEmail mail.Email) Participants {
+	relevantEmails := []mail.Email{}
+	if !relevantEmail.IsZero() {
+		relevantEmails = append(relevantEmails, relevantEmail)
+	}
 	for i := range p {
 		if p[i].Address.Equals(address) {
 			if address.HasExplicitName() {
 				p[i].Address = address
 			}
 			p[i].Count = count
-			p[i].RelevantEmails = append(p[i].RelevantEmails, relevantEmail)
+			p[i].RelevantEmails = append(p[i].RelevantEmails, relevantEmails...)
 			return p
 		}
 	}
 	return append(p, Participant{
 		Address:        address,
 		Count:          count,
-		RelevantEmails: []mail.Email{relevantEmail},
+		RelevantEmails: relevantEmails,
 	})
 }
 

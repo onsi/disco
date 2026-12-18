@@ -16,19 +16,15 @@ If we missed your reply, please let us know ASAP!
 
 /* Request Badger Approval */
 
-{{define "request_badger_approval_subject"}}[badger-approval-request] Can I badger folks?{{end}}
+{{define "request_badger_approval_subject"}}Can I badger folks?{{end}}
 
 {{define "request_badger_approval_body"}}Hey boss,
 
 Can I badger folks?
 
-Respond with /approve or /yes or /shipit to send the badger e-mail
-Respond with /deny or /no or to do nothing
-Respond with /delay <int> to delay the invite by <int> hours.
-Respond with /abort to turn off the scheduler and enter manual mode
-Ignore this e-mail to have me send the badger eventually (on {{.NextEvent}})
+Approve, deny or delay on the dashboard: {{template "dashboard_link" .}}
 
-Anything below the your command will be added to the top of the e-mail.
+Ignore this e-mail and I'll send the badger on my own {{.NextEvent}}.
 
 {{template "signature" .}}
 
@@ -38,7 +34,10 @@ Here's our status:
 
 Here's what I'm thinking:
 
---- Badger Email ---
-Subject: {{template "badger_subject" .}}
+---
 
-{{template "badger_body" .}}{{end}}
+**Subject: {{template "badger_subject" .}}**
+
+{{template "badger_body" .}}
+
+---{{end}}

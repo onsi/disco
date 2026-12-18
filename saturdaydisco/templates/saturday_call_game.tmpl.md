@@ -4,7 +4,7 @@
 
 {{define "game_on_body"}}{{- if .Message}}{{.Message}}
 
-{{end}}We have quorum!  **GAME ON** for **{{.GameDate}}**.
+{{end}}{{if .Poll}}We have quorum!  {{end}}**GAME ON** for **{{.GameDate}}**.
 
 {{template "game_details" .}}
 {{template "public_status" .}}
@@ -19,28 +19,25 @@
 
 {{end}}No Saturday game this week.  We'll try again next week!
 
-Here are the folks who've signed up so far: {{.Participants.Public}}
+{{if .Poll}}Here are the folks who've signed up so far: {{.Participants.Public}}
 
 If we missed your reply, please let us know ASAP!
 
-Reminder that we also play at lunch during the week. Visit [sedenverultimate.net](https://www.sedenverultimate.net) to sign up for the lunchtime mailing list.
+{{end}}Reminder that we also play at lunch during the week. Visit [sedenverultimate.net](https://www.sedenverultimate.net) to sign up for the lunchtime mailing list.
 
 {{template "signature" .}}{{end}}
 
 /* Request Game On Approval */
 
-{{define "request_game_on_approval_subject"}}[game-on-approval-request] Can I call GAME ON?{{end}}
+{{define "request_game_on_approval_subject"}}Can I call GAME ON?{{end}}
 
 {{define "request_game_on_approval_body"}}Hey boss,
 
 Can I call game on?
 
-Respond with /approve or /yes or /shipit to send the game on email.
-Respond with /deny or /no or **to send the no game e-mail**.
-Respond with /delay <int> to delay the invite by <int> hours.
-Ignore this e-mail to have me send the game on eventually (on {{.NextEvent}})
+Approve, deny or delay on the dashboard: {{template "dashboard_link" .}}
 
-Anything below the your command will be added to the top of the e-mail.
+Approving sends the game on email.  Denying sends the no game e-mail.  Ignore this e-mail and I'll send the game on email on my own {{.NextEvent}}.
 
 {{template "signature" .}}
 
@@ -50,31 +47,31 @@ Here's our status:
 
 Here's what I'm thinking:
 
---- Game On Email ---
-Subject: {{template "game_on_subject" .}}
+---
+
+**Game On Email - Subject: {{template "game_on_subject" .}}**
 
 {{template "game_on_body" .}}
 
---- No Game Email ---
-Subject: {{template "no_game_subject" .}}
+---
 
-{{template "no_game_body" .}}{{end}}
+**No Game Email - Subject: {{template "no_game_subject" .}}**
+
+{{template "no_game_body" .}}
+
+---{{end}}
 
 /* Request No Game Approval */
 
-{{define "request_no_game_approval_subject"}}[no-game-approval-request] Can I call NO GAME?{{end}}
+{{define "request_no_game_approval_subject"}}Can I call NO GAME?{{end}}
 
 {{define "request_no_game_approval_body"}}Hey boss,
 
 Can I call no game?
 
-Respond with /approve or /yes or /shipit to send the no game email
-Respond with /deny or /no **to abort this week**
-Respond with /delay <int> to delay the invite by <int> hours.
-Respond with /abort to turn off the scheduler and enter manual mode
-Ignore this e-mail to have me send the no game eventually (on {{.NextEvent}})
+Approve, deny or delay on the dashboard: {{template "dashboard_link" .}}
 
-Anything below the your command will be added to the top of the e-mail.
+Approving sends the no game email.  Denying pauses Disco for the week.  Ignore this e-mail and I'll send the no game email on my own {{.NextEvent}}.
 
 {{template "signature" .}}
 
@@ -84,7 +81,10 @@ Here's our status:
 
 Here's what I'm thinking:
 
---- No Game Email ---
-Subject: {{template "no_game_subject" .}}
+---
 
-{{template "no_game_body" .}}{{end}}
+**No Game Email - Subject: {{template "no_game_subject" .}}**
+
+{{template "no_game_body" .}}
+
+---{{end}}

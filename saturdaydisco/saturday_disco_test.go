@@ -3,12 +3,12 @@ package saturdaydisco_test
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"github.com/onsi/gomega/gbytes"
 
 	clockpkg "github.com/onsi/disco/clock"
 	"github.com/onsi/disco/config"
@@ -40,6 +40,8 @@ var testConfigs = []saturdayDiscoTestConfig{
 	},
 }
 
+const bossURLPrefix = "https://www.sedenverultimate.net/saturday/"
+
 var _ = Describe("SaturdayDisco", func() {
 	for _, testConfig := range testConfigs {
 		testConfig := testConfig
@@ -53,6 +55,7 @@ var _ = Describe("SaturdayDisco", func() {
 			var conf config.Config
 
 			var now time.Time
+			var gameTime time.Time
 			var gameDate string
 			var playerEmail mail.EmailAddress
 
@@ -63,22 +66,39 @@ var _ = Describe("SaturdayDisco", func() {
 				disco.HandleIncomingEmail(m)
 				return m
 			}
-			var bossToDisco = func(args ...string) mail.Email {
+			var dash = func(command DashboardCommand) error {
 				GinkgoHelper()
-				body, subject := "", "hey"
-				if len(args) == 1 {
-					body = args[0]
-				} else if len(args) == 2 {
-					subject = args[0]
-					body = args[1]
-				} else {
-					Expect(args).To(HaveLen(2), "bossToDisco takes either a body or a subject and a body")
-				}
-				return handleIncomingEmail(mail.E().
-					WithFrom(conf.BossEmail).
-					WithTo(conf.SaturdayDiscoEmail).
-					WithSubject(subject).
-					WithBody(body))
+				return disco.HandleDashboardCommand(command)
+			}
+			var ask = func(commandType DashboardCommandType, state SaturdayDiscoState, message string) error {
+				GinkgoHelper()
+				return dash(DashboardCommand{CommandType: commandType, State: state, Message: message})
+			}
+			var startPoll = func(message ...string) {
+				GinkgoHelper()
+				Ω(dash(DashboardCommand{CommandType: DashboardRunPoll, Message: strings.Join(message, "")})).Should(Succeed())
+			}
+			var setCount = func(address mail.EmailAddress, count int) {
+				GinkgoHelper()
+				Ω(dash(DashboardCommand{CommandType: DashboardSetCount, EmailAddress: address, Count: count})).Should(Succeed())
+			}
+			var fire = func(expected SaturdayDiscoState) {
+				GinkgoHelper()
+				clock.Fire()
+				Eventually(disco.GetSnapshot).Should(HaveState(expected))
+			}
+			var bossURL = func() string {
+				GinkgoHelper()
+				return bossURLPrefix + disco.GetSnapshot().BossGUID
+			}
+			var in4Hours = func() string {
+				return clock.Time().Add(4 * time.Hour).Format("Monday 1/2 3:04pm")
+			}
+			var thursdayCall = func() time.Time {
+				return gameTime.Add(-2*24*time.Hour + 4*time.Hour)
+			}
+			var fridayCall = func() time.Time {
+				return gameTime.Add(-24*time.Hour - 4*time.Hour)
 			}
 
 			BeforeEach(func() {
@@ -103,15 +123,17 @@ var _ = Describe("SaturdayDisco", func() {
 
 				now = testConfig.Now
 				gameDate = testConfig.GameDate
+				gameTime = clockpkg.NextSaturdayAt10Or1030(now)
 				clock.SetTime(now)
 
-				isStartup, _ := CurrentSpecReport().MatchesLabelFilter("startup")
-				if !isStartup {
+				bootsItself, _ := CurrentSpecReport().MatchesLabelFilter("startup || custom-disco")
+				if !bootsItself {
 					var err error
 					disco, err = NewSaturdayDisco(conf, GinkgoWriter, clock, outbox, interpreter, forecaster, db)
 					Ω(err).ShouldNot(HaveOccurred())
 					DeferCleanup(disco.Stop)
 					Ω(disco.GetSnapshot()).Should(HaveState(StatePending))
+					Ω(disco.GetSnapshot()).Should(HavePoll(false))
 					outbox.Clear() //clear out the welcome email
 				}
 			})
@@ -122,6 +144,18 @@ var _ = Describe("SaturdayDisco", func() {
 					Ω(err).ShouldNot(HaveOccurred())
 					Ω(db.PutObject(KEY, data)).Should(Succeed())
 				}
+				// an old blob predates the poll option: it has no boss GUID and no poll flag
+				putLegacy := func(state string, nextEvent time.Time, participants Participants) {
+					data, err := json.Marshal(map[string]any{
+						"state":               state,
+						"participants":        participants,
+						"next_event":          nextEvent,
+						"reference_time":      gameTime,
+						"processed_email_ids": []string{},
+					})
+					Ω(err).ShouldNot(HaveOccurred())
+					Ω(db.PutObject(KEY, data)).Should(Succeed())
+				}
 				fetch := func() SaturdayDiscoSnapshot {
 					data, err := db.FetchObject(KEY)
 					Ω(err).ShouldNot(HaveOccurred())
@@ -129,43 +163,60 @@ var _ = Describe("SaturdayDisco", func() {
 					Ω(json.Unmarshal(data, &snapshot)).Should(Succeed())
 					return snapshot
 				}
+				boot := func() {
+					GinkgoHelper()
+					var err error
+					disco, err = NewSaturdayDisco(conf, GinkgoWriter, clock, outbox, interpreter, forecaster, db)
+					Ω(err).ShouldNot(HaveOccurred())
+					DeferCleanup(disco.Stop)
+				}
 
 				Describe("backing up regularly", func() {
-					It("saves the backup whenever a command occurs", func() {
-						var err error
-						disco, err = NewSaturdayDisco(conf, GinkgoWriter, clock, outbox, interpreter, forecaster, db)
-						Ω(err).ShouldNot(HaveOccurred())
-						bossToDisco("/set onsijoe@gmail.com 2")
+					It("saves the backup whenever a dashboard command occurs", func() {
+						boot()
+						startPoll()
+						setCount("onsijoe@gmail.com", 2)
+						Ω(disco.GetSnapshot()).Should(HaveCount(2))
+						Ω(fetch().Participants).Should(Equal(disco.GetSnapshot().Participants))
+						Ω(fetch().Poll).Should(BeTrue())
+					})
+
+					It("saves the backup whenever a player email occurs", func() {
+						boot()
+						startPoll()
+						interpreter.SetCommand(Command{CommandType: CommandPlayerSetCount, Count: 2})
+						handleIncomingEmail(mail.E().WithFrom(playerEmail).WithTo(conf.SaturdayDiscoList).WithSubject("hey").WithBody("in +1"))
 						Eventually(disco.GetSnapshot).Should(HaveCount(2))
 						Ω(fetch().Participants).Should(Equal(disco.GetSnapshot().Participants))
 					})
 
 					It("saves the backup whenever a schedule event occurs", func() {
-						var err error
-						disco, err = NewSaturdayDisco(conf, GinkgoWriter, clock, outbox, interpreter, forecaster, db)
-						Ω(err).ShouldNot(HaveOccurred())
+						boot()
 						clock.Fire()
-						Eventually(disco.GetSnapshot).Should(HaveState(StateRequestedInviteApproval))
+						Eventually(disco.GetSnapshot).Should(HaveState(StatePlanSent))
 						Ω(fetch().State).Should(Equal(disco.GetSnapshot().State))
 					})
 				})
 
 				Context("when there is no backup stored in the database", func() {
-					It("starts afresh and sends an email", func() {
-						var err error
-						disco, err = NewSaturdayDisco(conf, GinkgoWriter, clock, outbox, interpreter, forecaster, db)
-						Ω(err).ShouldNot(HaveOccurred())
+					It("starts afresh, sends an email with the dashboard link, and persists that link", func() {
+						boot()
 						Ω(le()).Should(HaveSubject("SaturdayDisco Joined the Dance Floor"))
 						Ω(le()).Should(BeSentTo(conf.BossEmail))
 						Ω(le()).Should(HaveText(ContainSubstring("I'm up and running now:\nNo backup found, starting from scratch...")))
 						Ω(le()).Should(HaveText(ContainSubstring("Current State: pending")))
+						Ω(le()).Should(HaveText(ContainSubstring("No poll this week")))
+						Ω(le()).Should(HaveText(ContainSubstring(bossURL())))
+						Ω(le()).Should(HaveHTML(ContainSubstring(`href="` + bossURL() + `"`)))
 						Ω(disco.GetSnapshot()).Should(HaveState(StatePending))
 						Ω(disco.GetSnapshot()).Should(HaveCount(0))
+						Ω(disco.GetSnapshot().BossGUID).ShouldNot(BeEmpty())
+						Ω(fetch().BossGUID).Should(Equal(disco.GetSnapshot().BossGUID))
 
 						outbox.Clear()
 						clock.Fire()
 						Ω(clock.Time()).Should(BeOn(time.Tuesday, 6, testConfig.Offset))
-						Eventually(disco.GetSnapshot).Should(HaveState(StateRequestedInviteApproval))
+						Eventually(disco.GetSnapshot).Should(HaveState(StatePlanSent))
 					})
 				})
 
@@ -206,26 +257,29 @@ var _ = Describe("SaturdayDisco", func() {
 							Participants: Participants{
 								Participant{Address: playerEmail, Count: 2},
 							},
+							BossGUID:  "old-guid",
+							Poll:      true,
 							T:         clockpkg.NextSaturdayAt10Or1030(now.Add(-time.Hour * 24 * 7)),
 							NextEvent: clockpkg.NextSaturdayAt10Or1030(now.Add(-time.Hour * 24 * 7)).Add(-2*time.Hour*24 + 8*time.Hour),
 						})
 					})
 
-					It("discards the backup, starts afresh, and sends an eamil", func() {
-						var err error
-						disco, err = NewSaturdayDisco(conf, GinkgoWriter, clock, outbox, interpreter, forecaster, db)
-						Ω(err).ShouldNot(HaveOccurred())
+					It("discards the backup, starts afresh with a new link and no poll, and sends an eamil", func() {
+						boot()
 						Ω(le()).Should(HaveSubject("SaturdayDisco Joined the Dance Floor"))
 						Ω(le()).Should(BeSentTo(conf.BossEmail))
 						Ω(le()).Should(HaveText(ContainSubstring("I'm up and running now:\nBackup is from a previous week.  Resetting.")))
 						Ω(le()).Should(HaveText(ContainSubstring("Current State: pending")))
 						Ω(disco.GetSnapshot()).Should(HaveState(StatePending))
 						Ω(disco.GetSnapshot()).Should(HaveCount(0))
+						Ω(disco.GetSnapshot()).Should(HavePoll(false))
+						Ω(disco.GetSnapshot().BossGUID).ShouldNot(Equal("old-guid"))
+						Ω(fetch().BossGUID).Should(Equal(disco.GetSnapshot().BossGUID))
 
 						outbox.Clear()
 						clock.Fire()
 						Ω(clock.Time()).Should(BeOn(time.Tuesday, 6, testConfig.Offset))
-						Eventually(disco.GetSnapshot).Should(HaveState(StateRequestedInviteApproval))
+						Eventually(disco.GetSnapshot).Should(HaveState(StatePlanSent))
 					})
 				})
 
@@ -237,1359 +291,1217 @@ var _ = Describe("SaturdayDisco", func() {
 								Participant{Address: playerEmail, Count: 2},
 								Participant{Address: "onsijoe@gmail.com", Count: 6}, //have quorum
 							},
-							T:         clockpkg.NextSaturdayAt10Or1030(now),
-							NextEvent: clockpkg.NextSaturdayAt10Or1030(now).Add(-2*time.Hour*24 + 4*time.Hour),
+							BossGUID:  "existing-guid",
+							Poll:      true,
+							T:         gameTime,
+							NextEvent: thursdayCall(),
 						})
-						clock.SetTime(clockpkg.NextSaturdayAt10Or1030(now).Add(-2*time.Hour*24 + 3*time.Hour))
+						clock.SetTime(thursdayCall().Add(-time.Hour))
 					})
 
-					Context("if it's not time for NextEvent yet", func() {
+					It("spins up and picks up where it left off, keeping the link and the poll (and sends an e-mail)", func() {
+						boot()
+						Ω(le()).Should(HaveSubject("SaturdayDisco Joined the Dance Floor"))
+						Ω(le()).Should(BeSentTo(conf.BossEmail))
+						Ω(le()).Should(HaveText(ContainSubstring("I'm up and running now:\nBackup is good.  Spinning up...")))
+						Ω(le()).Should(HaveText(ContainSubstring("Current State: requested game on approval")))
+						Ω(le()).Should(HaveText(ContainSubstring("onsijoe@gmail.com: 6")))
+						Ω(le()).Should(HaveText(ContainSubstring(bossURLPrefix + "existing-guid")))
+						Ω(disco.GetSnapshot()).Should(HaveState(StateRequestedGameOnApproval))
+						Ω(disco.GetSnapshot()).Should(HaveCount(8))
+						Ω(disco.GetSnapshot()).Should(HavePoll(true))
+						Ω(disco.GetSnapshot().BossGUID).Should(Equal("existing-guid"))
+
+						outbox.Clear()
+						clock.Fire()
+						Ω(clock.Time()).Should(BeOn(time.Thursday, 14, testConfig.Offset))
+						Eventually(disco.GetSnapshot).Should(HaveState(StateGameOnSent))
+						Ω(le()).Should(HaveSubject("GAME ON THIS SATURDAY! " + gameDate))
+						Ω(le()).Should(HaveText(ContainSubstring("onsijoe (6)")))
+					})
+				})
+
+				Context("if the backup has no boss GUID", func() {
+					BeforeEach(func() {
+						putLegacy("plan_sent", fridayCall(), nil)
+					})
+
+					It("mints one, persists it, and puts it in the startup email", func() {
+						boot()
+						guid := disco.GetSnapshot().BossGUID
+						Ω(guid).ShouldNot(BeEmpty())
+						Ω(fetch().BossGUID).Should(Equal(guid))
+						Ω(le()).Should(HaveText(ContainSubstring(bossURLPrefix + guid)))
+						Ω(disco.GetSnapshot()).Should(HaveState(StatePlanSent))
+					})
+				})
+
+				Context("if the backup is from before the poll option", func() {
+					players := Participants{
+						Participant{Address: playerEmail, Count: 2},
+						Participant{Address: "onsijoe@gmail.com", Count: 6},
+					}
+
+					Context("and is in requested_invite_approval", func() {
 						BeforeEach(func() {
-							clock.SetTime(clockpkg.NextSaturdayAt10Or1030(now).Add(-2*time.Hour*24 + 3*time.Hour))
+							putLegacy("requested_invite_approval", gameTime.Add(-4*24*time.Hour), nil)
+							clock.SetTime(gameTime.Add(-5 * 24 * time.Hour))
 						})
 
-						It("spins up and picks up where it left off (and sends an e-mail)", func() {
-							var err error
-							disco, err = NewSaturdayDisco(conf, GinkgoWriter, clock, outbox, interpreter, forecaster, db)
-							Ω(err).ShouldNot(HaveOccurred())
-							Ω(le()).Should(HaveSubject("SaturdayDisco Joined the Dance Floor"))
-							Ω(le()).Should(BeSentTo(conf.BossEmail))
-							Ω(le()).Should(HaveText(ContainSubstring("I'm up and running now:\nBackup is good.  Spinning up...")))
-							Ω(le()).Should(HaveText(ContainSubstring("Current State: requested_game_on_approval")))
-							Ω(le()).Should(HaveText(ContainSubstring("onsijoe@gmail.com: 6")))
-							Ω(disco.GetSnapshot()).Should(HaveState(StateRequestedGameOnApproval))
-							Ω(disco.GetSnapshot()).Should(HaveCount(8))
+						It("loads as pending, with no poll, and sends the plan when the Tuesday alarm goes off", func() {
+							boot()
+							Ω(disco.GetSnapshot()).Should(HaveState(StatePending))
+							Ω(disco.GetSnapshot()).Should(HavePoll(false))
+							Ω(disco.GetSnapshot().NextEvent).Should(BeOn(time.Tuesday, 6, testConfig.Offset))
+							Ω(fetch().State).Should(Equal(StatePending))
 
 							outbox.Clear()
 							clock.Fire()
-							Ω(clock.Time()).Should(BeOn(time.Thursday, 14, testConfig.Offset))
-							Eventually(disco.GetSnapshot).Should(HaveState(StateGameOnSent))
-							Ω(le()).Should(HaveSubject("GAME ON THIS SATURDAY! " + gameDate))
+							Eventually(disco.GetSnapshot).Should(HaveState(StatePlanSent))
+							Ω(le()).Should(HaveSubject("Plan Saturday " + gameDate))
 						})
 					})
 
-					Context("if it's already past time for the next event", func() {
+					Context("and is in requested_invite_approval, and Tuesday 6am has already passed", func() {
 						BeforeEach(func() {
-							clock.SetTime(clockpkg.NextSaturdayAt10Or1030(now).Add(-2*time.Hour*24 + 3*time.Hour))
-							go clock.Fire() //basically what happens irl
+							putLegacy("requested_invite_approval", gameTime.Add(-4*24*time.Hour), nil)
+							clock.SetTime(gameTime.Add(-3 * 24 * time.Hour))
 						})
 
-						It("spins up and picks up where it left off (and sends an e-mail)", func() {
-							var err error
+						It("re-arms the alarm at Tuesday 6am, which is overdue", func() {
+							boot()
+							Ω(disco.GetSnapshot()).Should(HaveState(StatePending))
+							Ω(disco.GetSnapshot().NextEvent).Should(BeOn(time.Tuesday, 6, testConfig.Offset))
+							Ω(disco.GetSnapshot().NextEvent).Should(BeTemporally("<", clock.Time()))
 							outbox.Clear()
-							disco, err = NewSaturdayDisco(conf, GinkgoWriter, clock, outbox, interpreter, forecaster, db)
-							Ω(err).ShouldNot(HaveOccurred())
-							Eventually(outbox.Emails).Should(HaveLen(2))
+							clock.Fire()
+							Eventually(disco.GetSnapshot).Should(HaveState(StatePlanSent))
+							Ω(le()).Should(HaveSubject("Plan Saturday " + gameDate))
+						})
+					})
 
-							startupEmail := outbox.Emails()[0]
-							Ω(startupEmail).Should(HaveSubject("SaturdayDisco Joined the Dance Floor"))
-							Ω(startupEmail).Should(BeSentTo(conf.BossEmail))
-							Ω(startupEmail).Should(HaveText(ContainSubstring("I'm up and running now:\nBackup is good.  Spinning up...")))
-							Ω(startupEmail).Should(HaveText(ContainSubstring("Current State: requested_game_on_approval")))
-							Ω(startupEmail).Should(HaveText(ContainSubstring("onsijoe@gmail.com: 6")))
+					Context("and is in no_invite_sent, because the boss cancelled the week", func() {
+						BeforeEach(func() {
+							putLegacy("no_invite_sent", gameTime.Add(2*time.Hour), nil)
+							clock.SetTime(gameTime.Add(-3 * 24 * time.Hour))
+						})
 
-							gameOnEmail := outbox.Emails()[1]
-							Eventually(disco.GetSnapshot).Should(HaveState(StateGameOnSent))
-							Ω(gameOnEmail).Should(HaveSubject("GAME ON THIS SATURDAY! " + gameDate))
-							Ω(gameOnEmail).Should(HaveText(ContainSubstring("onsijoe (6)")))
+						It("loads as no_game_sent rather than un-cancelling the week", func() {
+							boot()
+							Ω(disco.GetSnapshot()).Should(HaveState(StateNoGameSent))
+							Ω(disco.GetSnapshot().NextEvent).Should(BeOn(time.Saturday, 12, testConfig.Offset))
+							Ω(le()).Should(HaveText(ContainSubstring("Current State: no game sent")))
+
+							outbox.Clear()
+							clock.Fire()
+							Eventually(disco.GetSnapshot).Should(HaveState(StatePending))
+							Ω(outbox.Emails()).Should(BeEmpty())
+						})
+					})
+
+					Context("and is in a state after the invitation went out", func() {
+						BeforeEach(func() {
+							putLegacy("requested_game_on_approval", thursdayCall(), players)
+							clock.SetTime(thursdayCall().Add(-time.Hour))
+						})
+
+						It("keeps counting players, since it was a poll week", func() {
+							boot()
+							Ω(disco.GetSnapshot()).Should(HaveState(StateRequestedGameOnApproval))
+							Ω(disco.GetSnapshot()).Should(HavePoll(true))
 							Ω(disco.GetSnapshot()).Should(HaveCount(8))
+							Ω(le()).Should(HaveText(ContainSubstring("onsijoe@gmail.com: 6")))
 						})
 					})
 				})
-
-				for _, state := range []SaturdayDiscoState{StatePending, StateRequestedInviteApproval} {
-					state := state
-					Context("if the invite hasn't been sent yet ("+string(state)+") and its after thursday 2pm", func() {
-						BeforeEach(func() {
-							put(SaturdayDiscoSnapshot{
-								State: state,
-								Participants: Participants{
-									Participant{Address: playerEmail, Count: 2},
-									Participant{Address: "onsijoe@gmail.com", Count: 6}, //have quorum
-								},
-								T:         clockpkg.NextSaturdayAt10Or1030(now),
-								NextEvent: clockpkg.NextSaturdayAt10Or1030(now).Add(-4*time.Hour*24 - 4*time.Hour),
-							})
-							clock.SetTime(clockpkg.NextSaturdayAt10Or1030(now).Add(-2*time.Hour*24 + 4*time.Hour))
-						})
-
-						It("aborts and sends an email", func() {
-							var err error
-							disco, err = NewSaturdayDisco(conf, GinkgoWriter, clock, outbox, interpreter, forecaster, db)
-							Ω(err).ShouldNot(HaveOccurred())
-							Ω(le()).Should(HaveSubject("SaturdayDisco Joined the Dance Floor"))
-							Ω(le()).Should(BeSentTo(conf.BossEmail))
-							Ω(le()).Should(HaveText(ContainSubstring("I'm up and running now:\nBackup is good.  Spinning up...\nIt's after Thursday at 2pm and we haven't sent the invite yet.  Aborting.  You'll need to take over, boss.")))
-							Ω(le()).Should(HaveText(ContainSubstring("Current State: abort")))
-							Ω(le()).Should(HaveText(ContainSubstring("onsijoe@gmail.com: 6")))
-							Ω(disco.GetSnapshot()).Should(HaveState(StateAbort))
-							Ω(disco.GetSnapshot()).Should(HaveCount(8))
-						})
-					})
-				}
 			})
 
-			Describe("commands", func() {
-				Describe("when an unknown command is sent by the boss", func() {
-					It("replies with an error e-mail", func() {
-						bossToDisco("/floop")
-						Eventually(le).Should(HaveSubject("Re: hey"))
-						Ω(le()).Should(HaveText(ContainSubstring("invalid command: /floop")))
+			Describe("emails that arrive", func() {
+				Describe("in a week without a poll", func() {
+					It("never asks the interpreter, never forwards, and never counts", func() {
+						interpreter.SetCommand(Command{CommandType: CommandPlayerSetCount, Count: 2})
+						handleIncomingEmail(mail.E().WithFrom(playerEmail).WithTo(conf.SaturdayDiscoList).WithSubject("hey").WithBody("I'm in!"))
+						Consistently(interpreter.GetEmails).Should(BeEmpty())
+						Ω(outbox.Emails()).Should(BeEmpty())
+						Ω(disco.GetSnapshot()).Should(HaveCount(0))
 					})
-				})
 
-				Describe("when the boss send an e-mail that includes the list", func() {
-					It("totally ignores the boss' email, even if its a valid command", func() {
-						handleIncomingEmail(mail.E().WithFrom(conf.BossEmail).WithTo(conf.SaturdayDiscoList, conf.SaturdayDiscoEmail).WithSubject("hey").WithBody("/set onsijoe@gmail.com 3"))
-						Consistently(le).Should(BeZero())
+					It("ignores them in plan_sent, too", func() {
+						fire(StatePlanSent)
+						outbox.Clear()
+						interpreter.SetCommand(Command{CommandType: CommandPlayerSetCount, Count: 2})
+						handleIncomingEmail(mail.E().WithFrom(playerEmail).WithTo(conf.SaturdayDiscoList).WithSubject("hey").WithBody("I'm in!"))
+						Consistently(interpreter.GetEmails).Should(BeEmpty())
+						Ω(outbox.Emails()).Should(BeEmpty())
 						Ω(disco.GetSnapshot()).Should(HaveCount(0))
 					})
 				})
 
-				Describe("when a player sends an e-mail that includes the list or boss", func() {
-					Context("and disco is unsure if its a command", func() {
-						It("does nothing", func() {
-							interpreter.SetCommand(Command{CommandType: CommandPlayerIgnore})
-							handleIncomingEmail(mail.E().WithFrom(playerEmail).WithTo(conf.SaturdayDiscoList).WithSubject("hey").WithBody("I'm in!"))
-							Consistently(le).Should(BeZero())
-						})
+				Describe("in a poll week", func() {
+					BeforeEach(func() {
+						startPoll()
+						setCount(playerEmail, 1)
+						outbox.Clear()
 					})
-				})
 
-				Describe("when a player sends an e-mail that doesn't include the boss and disco is unsure", func() {
-					It("does nothing (the boss will actually get the e-mail and can deal with it because forward e-mail is ocnfigured to forward things to the boss anyway)", func() {
+					It("allows players to register themselves, forwarding the e-mail to the boss with the dashboard link", func() {
+						interpreter.SetCommand(Command{CommandType: CommandPlayerSetCount, Count: 2})
+						handleIncomingEmail(mail.E().WithFrom(playerEmail).WithTo(conf.SaturdayDiscoEmail, conf.SaturdayDiscoList, mail.EmailAddress("brother@example.com")).WithSubject("hey").WithBody("My brother's joining too!"))
+
+						Eventually(disco.GetSnapshot).Should(HaveCount(2))
+						Ω(interpreter.GetMostRecentCount()).Should(Equal(1)) //the interpreter is told the sender's current count
+						Ω(le()).Should(HaveSubject("Fwd: hey"))
+						Ω(le()).Should(BeSentTo(conf.BossEmail))
+						Ω(le()).Should(HaveText(ContainSubstring("I've set the player's count to 2.")))
+						Ω(le()).Should(HaveText(ContainSubstring(bossURL())))
+						Ω(le()).Should(HaveText(Not(ContainSubstring("/set"))))
+						Ω(le()).Should(HaveHTML(ContainSubstring(`<a href="` + bossURL() + `" target="_blank">`)))
+					})
+
+					It("keeps every player email on the participant", func() {
+						interpreter.SetCommand(Command{CommandType: CommandPlayerSetCount, Count: 2})
+						first := handleIncomingEmail(mail.E().WithFrom(playerEmail).WithTo(conf.SaturdayDiscoList).WithSubject("hey").WithBody("in +1"))
+						Eventually(disco.GetSnapshot).Should(HaveCount(2))
+						interpreter.SetCommand(Command{CommandType: CommandPlayerSetCount, Count: 0})
+						second := handleIncomingEmail(mail.E().WithFrom(playerEmail).WithTo(conf.SaturdayDiscoList).WithSubject("hey").WithBody("never mind"))
+						Eventually(disco.GetSnapshot).Should(HaveCount(0))
+
+						participants := disco.GetSnapshot().Participants
+						Ω(participants).Should(HaveLen(1))
+						Ω(participants[0].RelevantEmails).Should(HaveLen(2))
+						Ω([]string{participants[0].RelevantEmails[0].MessageID, participants[0].RelevantEmails[1].MessageID}).Should(ConsistOf(first.MessageID, second.MessageID))
+					})
+
+					It("does nothing when disco is unsure it's a command", func() {
 						interpreter.SetCommand(Command{CommandType: CommandPlayerIgnore})
-						handleIncomingEmail(mail.E().WithFrom(playerEmail).WithTo(conf.SaturdayDiscoEmail, "someone-else@example.com").WithSubject("hey").WithBody("Make me a bagel."))
+						handleIncomingEmail(mail.E().WithFrom(playerEmail).WithTo(conf.SaturdayDiscoList).WithSubject("hey").WithBody("Make me a bagel."))
+						Eventually(interpreter.GetEmails).Should(HaveLen(1))
 						Consistently(le).Should(BeZero())
+						Ω(disco.GetSnapshot()).Should(HaveCount(1))
 					})
-				})
 
-				Describe("when interpreting a player e-mail and an error occurs", func() {
-					It("notifies the boss", func() {
+					It("notifies the boss when interpreting an email fails", func() {
 						interpreter.SetError(fmt.Errorf("boom"))
 						handleIncomingEmail(mail.E().WithFrom(playerEmail).WithTo(conf.SaturdayDiscoList).WithSubject("hey").WithBody("I'm in!"))
 
 						Eventually(le).Should(HaveSubject("Fwd: hey"))
 						Ω(le()).Should(BeSentTo(conf.BossEmail))
 						Ω(le()).Should(HaveText(ContainSubstring("I got an error while processing this email:\nboom")))
+						Ω(le()).Should(HaveText(ContainSubstring(bossURL())))
 						Ω(le()).Should(HaveHTML(""))
 					})
-				})
 
-				Describe("when an e-mail comes from disco itself", func() {
-					It("completely ignores the e-mail", func() {
+					It("completely ignores e-mails from disco itself", func() {
 						interpreter.SetCommand(Command{CommandType: CommandPlayerSetCount, Count: 2})
 						handleIncomingEmail(mail.E().WithFrom(conf.SaturdayDiscoEmail).WithTo(conf.SaturdayDiscoList).WithSubject("hey").WithBody("Is the game on?"))
+						Consistently(interpreter.GetEmails).Should(BeEmpty())
 						Consistently(le).Should(BeZero())
+					})
+
+					It("completely ignores e-mails from the boss, even ones that used to be commands", func() {
+						interpreter.SetCommand(Command{CommandType: CommandPlayerSetCount, Count: 2})
+						handleIncomingEmail(mail.E().WithFrom(conf.BossEmail).WithTo(conf.SaturdayDiscoEmail).WithSubject("hey").WithBody("/set onsijoe@gmail.com 3"))
+						handleIncomingEmail(mail.E().WithFrom(conf.BossEmail).WithTo(conf.SaturdayDiscoList, conf.SaturdayDiscoEmail).WithSubject("hey").WithBody("/game-on"))
+						Consistently(interpreter.GetEmails).Should(BeEmpty())
+						Consistently(le).Should(BeZero())
+						Ω(disco.GetSnapshot()).Should(HaveCount(1))
+						Ω(disco.GetSnapshot()).Should(HaveState(StateInviteSent))
+					})
+
+					It("keeps counting players while paused", func() {
+						Ω(dash(DashboardCommand{CommandType: DashboardPause})).Should(Succeed())
+						interpreter.SetCommand(Command{CommandType: CommandPlayerSetCount, Count: 3})
+						handleIncomingEmail(mail.E().WithFrom(mail.EmailAddress("other@example.com")).WithTo(conf.SaturdayDiscoList).WithSubject("hey").WithBody("in +2"))
+						Eventually(disco.GetSnapshot).Should(HaveCount(4))
 					})
 				})
 
-				Describe("when an e-mail is received twice (a can happen when disco gets an e-mail directly *and* via the mailing list)", func() {
+				Describe("when a reset lands between interpreting an email and acting on it", Label("custom-disco"), func() {
+					BeforeEach(func() {
+						resetting := &resettingInterpreter{}
+						var err error
+						disco, err = NewSaturdayDisco(conf, GinkgoWriter, clock, outbox, resetting, forecaster, db)
+						Ω(err).ShouldNot(HaveOccurred())
+						DeferCleanup(disco.Stop)
+						resetting.disco = disco
+						startPoll()
+						outbox.Clear()
+					})
+
+					It("ignores the count", func() {
+						handleIncomingEmail(mail.E().WithFrom(playerEmail).WithTo(conf.SaturdayDiscoList).WithSubject("hey").WithBody("in"))
+						Eventually(disco.GetSnapshot).Should(HavePoll(false))
+						Consistently(disco.GetSnapshot).Should(HaveCount(0))
+						Ω(outbox.Emails()).Should(BeEmpty())
+					})
+				})
+
+				Describe("when the same e-mail is received twice (which can happen when disco gets an e-mail directly *and* via the mailing list)", func() {
+					BeforeEach(func() {
+						startPoll()
+						interpreter.SetCommand(Command{CommandType: CommandPlayerSetCount, Count: 2})
+						outbox.Clear()
+					})
+
 					It("reports the processed message IDs in the snapshot", func() {
-						message := bossToDisco("/set onsijoe@gmail.com 2")
+						message := handleIncomingEmail(mail.E().WithFrom(playerEmail).WithTo(conf.SaturdayDiscoList).WithSubject("hey").WithBody("in +1"))
 						Eventually(disco.GetSnapshot).Should(HaveField("ProcessedEmailIDs", ConsistOf(message.MessageID)))
 					})
 
 					It("only runs once", func() {
-						outbox.Clear()
-						message := bossToDisco("/set onsijoe@gmail.com 2")
+						message := handleIncomingEmail(mail.E().WithFrom(playerEmail).WithTo(conf.SaturdayDiscoList).WithSubject("hey").WithBody("in +1"))
 						Eventually(disco.GetSnapshot).Should(HaveCount(2))
-						bossToDisco("/set onsijoe@gmail.com 1") //some other message
+						interpreter.SetCommand(Command{CommandType: CommandPlayerSetCount, Count: 1})
+						handleIncomingEmail(mail.E().WithFrom(playerEmail).WithTo(conf.SaturdayDiscoList).WithSubject("hey").WithBody("actually just me")) //some other message
 						Eventually(disco.GetSnapshot).Should(HaveCount(1))
 
 						disco.HandleIncomingEmail(message) //now the original message comes back
+						Eventually(interpreter.GetEmails).Should(HaveLen(3))
 						Consistently(disco.GetSnapshot).Should(HaveCount(1))
+						Ω(outbox.Emails()).Should(HaveLen(2)) // only two forwards were sent
 
-						Ω(outbox.Emails()).Should(HaveLen(2)) // only two response e-mails were sent
-
-						bossToDisco("/RESET-RESET-RESET") //when a reset occurs...
-						Eventually(disco.GetSnapshot).Should(HaveCount(0))
+						Ω(dash(DashboardCommand{CommandType: DashboardReset})).Should(Succeed()) //when a reset occurs...
+						Ω(disco.GetSnapshot()).Should(HaveField("ProcessedEmailIDs", BeEmpty()))
+						startPoll()
 						disco.HandleIncomingEmail(message) //...we clear the cache
-						Eventually(disco.GetSnapshot).Should(HaveCount(2))
-
-					})
-				})
-
-				Describe("registering players", func() {
-					BeforeEach(func() {
-						Ω(disco.GetSnapshot()).Should(HaveState(StatePending))
-						clock.Fire()
-						Eventually(disco.GetSnapshot).Should(HaveState(StateRequestedInviteApproval))
-						clock.Fire()
-						Eventually(disco.GetSnapshot).Should(HaveState(StateInviteSent))
-						outbox.Clear()
-					})
-
-					Describe("the admin interface for setting players", func() {
-						It("allows the admin to add players", func() {
-							bossToDisco("\n  /set   Onsi Fakhouri <onsijoe@gmail.com>   2   \n")
-							Eventually(le).Should(HaveSubject("Re: hey"))
-							Ω(le()).Should(HaveText(ContainSubstring("I've set Onsi Fakhouri <onsijoe@gmail.com> to 2")))
-							Eventually(disco.GetSnapshot).Should(HaveCount(2))
-							Ω(disco.GetSnapshot()).Should(HaveParticipantWithCount("onsijoe@gmail.com", 2))
-						})
-
-						It("allows the admin to set multiple players", func() {
-							bossToDisco("/set Onsi Fakhouri <onsijoe@gmail.com> 2")
-							Eventually(disco.GetSnapshot).Should(HaveCount(2))
-							bossToDisco("/set player@example.com 4")
-							Eventually(disco.GetSnapshot).Should(HaveCount(6))
-							Ω(disco.GetSnapshot()).Should(HaveParticipantWithCount("onsijoe@gmail.com", 2))
-							Ω(disco.GetSnapshot()).Should(HaveParticipantWithCount("player@example.com", 4))
-
-							Ω(le()).Should(HaveSubject("Re: hey"))
-							Ω(le()).Should(BeSentTo(conf.BossEmail))
-							Ω(le()).Should(HaveText(ContainSubstring("I've set player@example.com to 4")))
-							Ω(le()).Should(HaveText(ContainSubstring("Current State: invite_sent")))
-							Ω(le()).Should(HaveText(ContainSubstring("Onsi Fakhouri <onsijoe@gmail.com>: 2")))
-							Ω(le()).Should(HaveText(ContainSubstring("player@example.com: 4")))
-							Ω(le()).Should(HaveText(ContainSubstring("Total Count: 6")))
-							Ω(le()).Should(HaveText(ContainSubstring("Has Quorum: false")))
-						})
-
-						It("allows the admin to change a players' count", func() {
-							bossToDisco("/set Onsi onsijoe@gmail.com 2")
-							Eventually(disco.GetSnapshot).Should(HaveCount(2))
-							bossToDisco("/set player@example.com 4")
-							Eventually(disco.GetSnapshot).Should(HaveCount(6))
-							Ω(le()).Should(HaveSubject("Re: hey"))
-							Ω(le()).Should(HaveText(ContainSubstring("onsijoe@gmail.com: 2"))) // no name yet
-
-							bossToDisco("/set Onsi Fakhouri <onsijoe@gmail.com> 6")
-							Eventually(disco.GetSnapshot).Should(HaveCount(10))
-							Ω(disco.GetSnapshot()).Should(HaveParticipantWithCount("onsijoe@gmail.com", 6))
-							Ω(disco.GetSnapshot()).Should(HaveParticipantWithCount("player@example.com", 4))
-
-							Ω(le()).Should(HaveSubject("Re: hey"))
-							Ω(le()).Should(HaveText(ContainSubstring("Onsi Fakhouri <onsijoe@gmail.com>: 6"))) // we updated the name!
-						})
-
-						It("send back an error if the admin messes up", func() {
-							bossToDisco("/set")
-							Eventually(le).Should(HaveText(ContainSubstring("invalid command: /set")))
-							bossToDisco("/set 2")
-							Eventually(le).Should(HaveText(ContainSubstring("invalid command: /set 2")))
-							bossToDisco("/set onsijoe@gmail.com two")
-							Eventually(le).Should(HaveText(ContainSubstring("invalid command: /set onsijoe@gmail.com two")))
-						})
-
-						It("keeps track of all the emails associated with the player", func() {
-							bossToDisco("/set Onsi Fakhouri <onsijoe@gmail.com> 2")
-							Eventually(disco.GetSnapshot).Should(HaveCount(2))
-							bossToDisco("/set player@example.com 1")
-							Eventually(disco.GetSnapshot).Should(HaveCount(3))
-							bossToDisco("/set player@example.com 3")
-							Eventually(disco.GetSnapshot).Should(HaveCount(5))
-							bossToDisco("/set onsijoe@gmail.com 0")
-							Eventually(disco.GetSnapshot).Should(HaveCount(3))
-
-							bossToDisco("Status Please", "/status")
-							Eventually(le).Should(HaveSubject("Re: Status Please"))
-							buf := gbytes.BufferWithBytes([]byte(le().Text))
-							Ω(buf).Should(gbytes.Say("Participants:"))
-							Ω(buf).Should(gbytes.Say("- Onsi Fakhouri <onsijoe@gmail.com>: 0"))
-							Ω(buf).Should(gbytes.Say("/set Onsi Fakhouri <onsijoe@gmail.com> 2"))
-							Ω(buf).Should(gbytes.Say("/set onsijoe@gmail.com 0"))
-							Ω(buf).Should(gbytes.Say("- player@example.com: 3"))
-							Ω(buf).Should(gbytes.Say("/set player@example.com 1"))
-							Ω(buf).Should(gbytes.Say("/set player@example.com 3"))
-						})
-
-						It("ignores the boss when he includes the list", func() {
-							handleIncomingEmail(mail.E().
-								WithFrom(conf.BossEmail).
-								WithTo(conf.SaturdayDiscoList).
-								WithSubject("hey").
-								WithBody("/set onsijoe@gmail.com 2"))
-							Consistently(le).Should(BeZero())
-						})
-					})
-
-					Describe("the user-facing interface for setting players", func() {
-						BeforeEach(func() {
-							bossToDisco("/set player@example.com 1")
-							Eventually(disco.GetSnapshot).Should(HaveCount(1))
-						})
-
-						It("allows players to register themselves, forwarding the e-mail boss", func() {
-							interpreter.SetCommand(Command{CommandType: CommandPlayerSetCount, Count: 2})
-							handleIncomingEmail(mail.E().WithFrom(playerEmail).WithTo(conf.SaturdayDiscoEmail, conf.SaturdayDiscoList, mail.EmailAddress("brother@example.com")).WithSubject("hey").WithBody("My brother's joining too!"))
-
-							Eventually(disco.GetSnapshot).Should(HaveCount(2))
-							Ω(le()).Should(HaveSubject("Fwd: hey"))
-							Ω(le()).Should(BeSentTo(conf.BossEmail))
-							Ω(le()).Should(HaveText(ContainSubstring("I've set the player's count to 2.")))
-							Ω(le()).Should(HaveText(ContainSubstring("Send me a:\n\n/set player@example.com N")))
-
-							Ω(le()).Should(HaveHTML(ContainSubstring(`<a href="mailto:Disco &lt;saturday-disco@sedenverultimate.net&gt;?subject=Set Player&amp;body=/set player@example.com N" target="_blank">/set player@example.com N</a>`)))
-						})
-					})
-				})
-
-				Describe("getting status", func() {
-					BeforeEach(func() {
-						clock.Fire() // invite approval
-						clock.Fire() // invite
-						bossToDisco("/set random@example.com 0")
-						bossToDisco("/set player@example.com 1")
 						Eventually(disco.GetSnapshot).Should(HaveCount(1))
-						bossToDisco("/set onsijoe@gmail.com 2")
-						Eventually(disco.GetSnapshot).Should(HaveCount(3))
-						outbox.Clear()
-					})
-
-					Describe("the boss' interface", func() {
-						BeforeEach(func() {
-							bossToDisco("/status")
-							Eventually(le).Should(HaveSubject("Re: hey"))
-						})
-
-						It("returns status", func() {
-							Ω(le()).Should(BeSentTo(conf.BossEmail))
-							Ω(le()).Should(HaveText(ContainSubstring("Current State: invite_sent")))
-							Ω(le()).Should(HaveText(ContainSubstring("Next Event on: %s", disco.GetSnapshot().NextEvent.Format("Monday 1/2 3:04pm"))))
-
-							Ω(le()).Should(HaveText(ContainSubstring("Weather Forecast: 🌤️ Partly Cloud: 😎 72ºF | 💧 10% | 💨 8 mph")))
-							Ω(le()).Should(HaveText(ContainSubstring("Participants:")))
-							Ω(le()).Should(HaveText(ContainSubstring("- player@example.com: 1")))
-							Ω(le()).Should(HaveText(ContainSubstring("- onsijoe@gmail.com: 2")))
-							Ω(le()).Should(HaveText(ContainSubstring("Total Count: 3")))
-							Ω(le()).Should(HaveText(ContainSubstring("Has Quorum: false")))
-
-							Ω(le()).Should(HaveHTML(""))
-						})
 					})
 				})
 
-				Describe("aborting the scheduler", func() {
+				Describe("when e-mails carry no message ID", func() {
 					BeforeEach(func() {
-						bossToDisco("/abort")
-						Eventually(disco.GetSnapshot).Should(HaveState(StateAbort))
+						startPoll()
+						interpreter.SetCommand(Command{CommandType: CommandPlayerSetCount, Count: 1})
 					})
 
-					It("it acks the boss and jumps to StateAbort, the next clock tick simply resets the system", func() {
-						Ω(le()).Should(HaveSubject("Re: hey"))
-						Ω(le()).Should(BeSentTo(conf.BossEmail))
-						Ω(le()).Should(HaveText(ContainSubstring("Alright.  I'm aborting.  You're on the hook for keeping eyes on things.")))
-						Ω(le()).Should(HaveText(ContainSubstring("Current State: pending")))
-						outbox.Clear()
-						clock.Fire()
-						Eventually(disco.GetSnapshot).Should(HaveState(StatePending))
-						Ω(le()).Should(BeZero())
-					})
-				})
-
-				Describe("resetting the system", func() {
-					BeforeEach(func() {
-						clock.Fire() // invite approval
-						clock.Fire() // invite
-						Eventually(disco.GetSnapshot).Should(HaveState(StateInviteSent))
-						bossToDisco("/set onsijoe@gmail.com 3")
+					It("processes every one of them: an empty ID is not a duplicate", func() {
+						disco.HandleIncomingEmail(mail.E().WithFrom(playerEmail).WithTo(conf.SaturdayDiscoList).WithSubject("hey").WithBody("in"))
+						Eventually(disco.GetSnapshot).Should(HaveCount(1))
+						disco.HandleIncomingEmail(mail.E().WithFrom("other@example.com").WithTo(conf.SaturdayDiscoList).WithSubject("hey").WithBody("in"))
+						Eventually(disco.GetSnapshot).Should(HaveCount(2))
+						disco.HandleIncomingEmail(mail.E().WithFrom("third@example.com").WithTo(conf.SaturdayDiscoList).WithSubject("hey").WithBody("in"))
 						Eventually(disco.GetSnapshot).Should(HaveCount(3))
+						Ω(disco.GetSnapshot().ProcessedEmailIDs).Should(BeEmpty())
 					})
 
-					It("resets the system", func() {
-						bossToDisco("/RESET-RESET-RESET")
-						Eventually(disco.GetSnapshot).Should(HaveState(StatePending))
-						Ω(disco.GetSnapshot()).Should(HaveCount(0))
-
-						Ω(le()).Should(HaveSubject("Re: hey"))
-						Ω(le()).Should(BeSentTo(conf.BossEmail))
-						Ω(le()).Should(HaveText(ContainSubstring("Alright.  I'm resetting.  You'd better know what you're doing!")))
-					})
-				})
-
-				Describe("forcibly calling game on", func() {
-					Context("with no additional content", func() {
-						BeforeEach(func() {
-							bossToDisco("/game-on")
-							Eventually(disco.GetSnapshot).Should(HaveState(StateGameOnSent))
-						})
-
-						It("sends the game-on email right away, no questions asked", func() {
-							Ω(le()).Should(HaveSubject("GAME ON THIS SATURDAY! " + gameDate))
-							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-							Ω(le()).Should(HaveText(ContainSubstring("Players: No one's signed up yet")))
-						})
-					})
-
-					Context("with additional content", func() {
-						BeforeEach(func() {
-							bossToDisco("/game-on\n\nLETS **GO**")
-							Eventually(disco.GetSnapshot).Should(HaveState(StateGameOnSent))
-						})
-
-						It("sends the game-on email right away, no questions asked and includes the additional content", func() {
-							Ω(le()).Should(HaveSubject("GAME ON THIS SATURDAY! " + gameDate))
-							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-							Ω(le()).Should(HaveText(ContainSubstring("Players: No one's signed up yet")))
-							Ω(le()).Should(HaveHTML(ContainSubstring("LETS <strong>GO</strong>")))
-						})
-					})
-				})
-
-				Describe("forcibly calling game on", func() {
-					Context("with no additional content", func() {
-						BeforeEach(func() {
-							bossToDisco("/no-game")
-							Eventually(disco.GetSnapshot).Should(HaveState(StateNoGameSent))
-						})
-
-						It("sends the no-game email right away, no questions asked", func() {
-							Ω(le()).Should(HaveSubject("No Saturday Game This Week " + gameDate))
-							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-							Ω(le()).Should(HaveText(ContainSubstring("No Saturday game this week.")))
-						})
-					})
-
-					Context("with additional content", func() {
-						BeforeEach(func() {
-							bossToDisco("/no-game\n\nTOO MUCH **SNOW**")
-							Eventually(disco.GetSnapshot).Should(HaveState(StateNoGameSent))
-						})
-
-						It("sends the no-game email right away, no questions asked and includes the additional content", func() {
-							Ω(le()).Should(HaveSubject("No Saturday Game This Week " + gameDate))
-							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-							Ω(le()).Should(HaveText(ContainSubstring("No Saturday game this week.")))
-							Ω(le()).Should(HaveHTML(ContainSubstring("TOO MUCH <strong>SNOW</strong>")))
-						})
+					It("still processes dashboard commands", func() {
+						setCount("one@example.com", 2)
+						setCount("two@example.com", 3)
+						Ω(disco.GetSnapshot()).Should(HaveCount(5))
+						Ω(disco.GetSnapshot().ProcessedEmailIDs).Should(BeEmpty())
 					})
 				})
 			})
 
-			Describe("the flow of the state machine/scheduler", func() {
-				Describe("sending invitations", func() {
-					var approvalRequest mail.Email
-					BeforeEach(func() {
-						clock.Fire()
-						Eventually(le).ShouldNot(BeZero())
+			Describe("the dashboard commands", func() {
+				It("refuses an unknown command and changes nothing", func() {
+					err := dash(DashboardCommand{CommandType: "floop"})
+					Ω(err).Should(MatchError(ContainSubstring("unknown command")))
+					Ω(disco.GetSnapshot()).Should(HaveState(StatePending))
+					Ω(outbox.Emails()).Should(BeEmpty())
+				})
 
-						approvalRequest = le()
-					})
-
-					It("asks for permission to send an invitation on Tuesday at 6am", func() {
-						Ω(clock.Time()).Should(BeOn(time.Tuesday, 6, testConfig.Offset))
-						Ω(le()).Should(HaveSubject("[invite-approval-request] Can I send this week's invite?"))
+				Describe("running a poll", func() {
+					It("sends the invitation to the list right away, with the boss' message on top, and starts the poll", func() {
+						startPoll("Lets **GO!**")
+						Ω(le()).Should(HaveSubject("Saturday Bible Park Frisbee " + gameDate))
 						Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
+						Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+						Ω(le()).Should(HaveText(HavePrefix("Lets GO!")))
+						Ω(le()).Should(HaveText(ContainSubstring("Please let me know if you'll be joining us this Saturday " + gameDate)))
+						Ω(le()).Should(HaveText(ContainSubstring("Where: James Bible Park")))
+						Ω(le()).Should(HaveText(ContainSubstring("Weather Forecast: 🌤️ Partly Cloud: 😎 72ºF | 💧 10% | 💨 8 mph")))
+						Ω(le()).Should(HaveHTML(ContainSubstring("Lets <strong>GO!</strong>")))
+						Ω(le()).Should(HaveHTML(ContainSubstring(`<strong>Where</strong>: <a href="https://maps.app.goo.gl/P1vm2nkZdYLGZbxb9" target="_blank">James Bible Park</a>`)))
+						Ω(disco.GetSnapshot()).Should(HaveState(StateInviteSent))
+						Ω(disco.GetSnapshot()).Should(HavePoll(true))
+						Ω(outbox.Emails()).Should(HaveLen(1))
+					})
+
+					It("checks for quorum on Thursday at 2pm when it runs before then", func() {
+						startPoll()
+						clock.Fire()
+						Ω(clock.Time()).Should(BeOn(time.Thursday, 14, testConfig.Offset))
+					})
+
+					It("works once the plan has been sent", func() {
+						fire(StatePlanSent)
+						outbox.Clear()
+						startPoll()
+						Ω(le()).Should(HaveSubject("Saturday Bible Park Frisbee " + gameDate))
+						Ω(disco.GetSnapshot()).Should(HaveState(StateInviteSent))
+						Ω(disco.GetSnapshot()).Should(HavePoll(true))
+						clock.Fire()
+						Ω(clock.Time()).Should(BeOn(time.Thursday, 14, testConfig.Offset))
+					})
+
+					It("skips the badger when it runs at Thursday 2pm or later, and waits for the Friday call", func() {
+						fire(StatePlanSent)
+						clock.SetTime(thursdayCall())
+						outbox.Clear()
+						startPoll()
+						Ω(le()).Should(HaveSubject("Saturday Bible Park Frisbee " + gameDate))
+						Ω(disco.GetSnapshot()).Should(HaveState(StateBadgerNotSent))
+						Ω(disco.GetSnapshot()).Should(HavePoll(true))
+						clock.Fire()
+						Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
+					})
+
+					It("still runs the badger when it runs just before Thursday 2pm", func() {
+						fire(StatePlanSent)
+						clock.SetTime(thursdayCall().Add(-time.Minute))
+						startPoll()
+						Ω(disco.GetSnapshot()).Should(HaveState(StateInviteSent))
+					})
+
+					It("asks about game on or no game on Friday after a late poll", func() {
+						fire(StatePlanSent)
+						clock.SetTime(thursdayCall().Add(time.Hour))
+						startPoll()
+						setCount("onsijoe@gmail.com", 8)
+						outbox.Clear()
+						fire(StateRequestedGameOnApproval)
+						Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
+						Ω(le()).Should(HaveSubject("Can I call GAME ON?"))
 						Ω(le()).Should(BeSentTo(conf.BossEmail))
-						Ω(le()).Should(HaveText(ContainSubstring("Respond with /approve")))
-						Ω(le()).Should(HaveText(ContainSubstring("Ignore this e-mail to have me send the invite eventually (on %s)", clock.Time().Add(4*time.Hour).Format("Monday 1/2 3:04pm"))))
-						Ω(le()).Should(HaveText(ContainSubstring("--- Invite Email ---\nSubject: Saturday Bible Park Frisbee " + gameDate)))
-						Ω(le()).Should(HaveText(ContainSubstring("--- No Invite Email ---\nSubject: No Saturday Bible Park Frisbee This Week")))
-						Ω(le()).Should(HaveHTML(BeEmpty()))
-						Ω(disco.GetSnapshot()).Should(HaveState(StateRequestedInviteApproval))
 					})
 
-					Context("if the boss doesn't reply", func() {
-						BeforeEach(func() {
-							outbox.Clear()
-							clock.Fire()
-							Eventually(le).ShouldNot(BeZero())
-						})
-
-						It("sends the invitation after ~4 hours", func() {
-							Ω(clock.Time()).Should(BeOn(time.Tuesday, 10, testConfig.Offset))
-							Ω(le()).Should(HaveSubject("Saturday Bible Park Frisbee " + gameDate))
-							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-							Ω(le()).Should(HaveText(ContainSubstring("Please let me know if you'll be joining us this Saturday " + gameDate)))
-							Ω(le()).Should(HaveText(ContainSubstring("Where: James Bible Park")))
-							Ω(le()).Should(HaveText(ContainSubstring("Weather Forecast: 🌤️ Partly Cloud: 😎 72ºF | 💧 10% | 💨 8 mph")))
-							Ω(le()).Should(HaveHTML(ContainSubstring(`<strong>Where</strong>: <a href="https://maps.app.goo.gl/P1vm2nkZdYLGZbxb9" target="_blank">James Bible Park</a>`)))
-							Ω(disco.GetSnapshot()).Should(HaveState(StateInviteSent))
-						})
-
-						Context("if the boss then replies", func() {
-							BeforeEach(func() {
-								outbox.Clear()
-								handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/approve"))
-								Eventually(le).ShouldNot(BeZero())
-							})
-
-							It("tells the boss they're too late", func() {
-								Ω(le()).Should(HaveSubject("Re: [invite-approval-request] Can I send this week's invite?"))
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.BossEmail))
-								Ω(le()).Should(HaveText(ContainSubstring("You sent me this e-mail, but my current state is: invite_sent")))
-								Ω(le()).Should(HaveText(ContainSubstring("> /approve")))
-								Ω(le()).Should(HaveHTML(BeEmpty()))
-								Ω(disco.GetSnapshot()).Should(HaveState(StateInviteSent))
-							})
-						})
+					It("is refused once the Friday call has gone out, and sends nothing", func() {
+						fire(StatePlanSent)
+						fire(StateGameOnSent)
+						outbox.Clear()
+						err := dash(DashboardCommand{CommandType: DashboardRunPoll})
+						Ω(err).Should(MatchError(ContainSubstring("too late to run a poll")))
+						Ω(disco.GetSnapshot()).Should(HaveState(StateGameOnSent))
+						Ω(disco.GetSnapshot()).Should(HavePoll(false))
+						Ω(outbox.Emails()).Should(BeEmpty())
 					})
 
-					Context("if the boss asks for a delay", func() {
-						Context("and the delay is malformed", func() {
-							BeforeEach(func() {
-								outbox.Clear()
-								handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/delay"))
-							})
-
-							It("returns an error and doesn't change the timer", func() {
-								Eventually(le).ShouldNot(BeZero())
-								Ω(le()).Should(BeSentTo(conf.BossEmail))
-								Ω(le()).Should(HaveText(ContainSubstring("invalid command in reply, must be one of /approve, /yes, /shipit, /deny, /no, /delay <int>, /abort, or /RESET-RESET-RESET")))
-
-								outbox.Clear()
-								clock.Fire()
-								Eventually(le).Should(HaveSubject("Saturday Bible Park Frisbee " + gameDate))
-								Ω(clock.Time()).Should(BeOn(time.Tuesday, 10, testConfig.Offset))
-							})
-						})
-
-						Context("and the delay is for 0 hours", func() {
-							BeforeEach(func() {
-								outbox.Clear()
-								handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/delay 0"))
-							})
-
-							It("returns an error and doesn't change the timer", func() {
-								Eventually(le).ShouldNot(BeZero())
-								Ω(le()).Should(BeSentTo(conf.BossEmail))
-								Ω(le()).Should(HaveText(ContainSubstring("invalid delay count for /delay command: 0 - must be > 0")))
-
-								outbox.Clear()
-								clock.Fire()
-								Eventually(le).Should(HaveSubject("Saturday Bible Park Frisbee " + gameDate))
-								Ω(clock.Time()).Should(BeOn(time.Tuesday, 10, testConfig.Offset))
-							})
-						})
-
-						Context("and the delay is for some positive number of hours", func() {
-							BeforeEach(func() {
-								outbox.Clear()
-								handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/delay 1"))
-							})
-
-							It("acknowledges the request and delays sending the invite by that many hours", func() {
-								Eventually(le).ShouldNot(BeZero())
-								Ω(le()).Should(HaveSubject("Re: [invite-approval-request] Can I send this week's invite?"))
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.BossEmail))
-								Ω(le()).Should(HaveText(ContainSubstring("I've delayed sending the invite email by 1 hours")))
-
-								outbox.Clear()
-								clock.Fire()
-								Eventually(le).Should(HaveSubject("Saturday Bible Park Frisbee " + gameDate))
-								Ω(clock.Time()).Should(BeOn(time.Tuesday, 11, testConfig.Offset)) // 1 hour later
-							})
-						})
+					It("is refused when a poll is already running or Disco is paused", func() {
+						startPoll()
+						outbox.Clear()
+						Ω(dash(DashboardCommand{CommandType: DashboardRunPoll})).Should(MatchError(ContainSubstring("too late to run a poll")))
+						Ω(dash(DashboardCommand{CommandType: DashboardPause})).Should(Succeed())
+						Ω(dash(DashboardCommand{CommandType: DashboardRunPoll})).Should(MatchError(ContainSubstring("too late to run a poll")))
+						Ω(outbox.Emails()).Should(BeEmpty())
 					})
 
-					Context("if the boss replies in the affirmative", func() {
-						BeforeEach(func() {
-							outbox.Clear()
-							handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/approve"))
-							Eventually(le).ShouldNot(BeZero())
-						})
-
-						It("sends the invitation immediately", func() {
-							Ω(le()).Should(HaveSubject("Saturday Bible Park Frisbee " + gameDate))
-							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-							Ω(le()).Should(HaveText(ContainSubstring("Please let me know if you'll be joining us this Saturday " + gameDate)))
-							Ω(le()).Should(HaveHTML(ContainSubstring("<strong>")))
-							Ω(disco.GetSnapshot()).Should(HaveState(StateInviteSent))
-						})
-					})
-
-					Context("if the boss replies with /abort", func() {
-						BeforeEach(func() {
-							outbox.Clear()
-							handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/abort"))
-							Eventually(le).ShouldNot(BeZero())
-						})
-
-						It("does not send the invitation and sends an abort e-mail", func() {
-							Ω(le()).Should(HaveSubject("Re: [invite-approval-request] Can I send this week's invite?"))
-							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-							Ω(le()).Should(BeSentTo(conf.BossEmail))
-							Ω(le()).Should(HaveText(ContainSubstring("Alright.  I'm aborting.  You're on the hook for keeping eyes on things.")))
-
-							Consistently(outbox.Emails).Should(HaveLen(1))
-							Ω(disco.GetSnapshot()).Should(HaveState(StateAbort))
-						})
-					})
-
-					Context("if the boss replies in the affirmative with an additional message", func() {
-						BeforeEach(func() {
-							outbox.Clear()
-							handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/approve\n\nLets **GO!**"))
-							Eventually(le).ShouldNot(BeZero())
-						})
-
-						It("sends the invitation immediately", func() {
-							Ω(le()).Should(HaveSubject("Saturday Bible Park Frisbee " + gameDate))
-							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-							Ω(le()).Should(HaveText(ContainSubstring("Lets GO!")))
-							Ω(le()).Should(HaveText(ContainSubstring("Please let me know if you'll be joining us this Saturday " + gameDate)))
-							Ω(le()).Should(HaveHTML(ContainSubstring("Lets <strong>GO!</strong>")))
-							Ω(disco.GetSnapshot()).Should(HaveState(StateInviteSent))
-						})
-					})
-
-					Context("if the boss replies in the negative", func() {
-						BeforeEach(func() {
-							outbox.Clear()
-							handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/no"))
-							Eventually(le).ShouldNot(BeZero())
-						})
-
-						It("sends the no-invitation immediately", func() {
-							Ω(le()).Should(HaveSubject("No Saturday Bible Park Frisbee This Week"))
-							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-							Ω(le()).Should(HaveText(ContainSubstring("No Saturday game this week.  We'll try again next week!")))
-							Ω(le()).Should(HaveHTML(ContainSubstring("<a href")))
-						})
-
-						It("resets when the clock next ticks, on Saturday at noon", func() {
-							Ω(disco.GetSnapshot()).Should(HaveState(StateNoInviteSent))
-							clock.Fire()
-							Ω(clock.Time()).Should(BeOn(time.Saturday, 12, testConfig.Offset))
-							Eventually(disco.GetSnapshot).Should(HaveState(StatePending))
-						})
-					})
-
-					Context("if the boss replies in the negative with an additional message", func() {
-						BeforeEach(func() {
-							outbox.Clear()
-							handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/no\n\nOn account of **weather**...\n\n:("))
-							Eventually(le).ShouldNot(BeZero())
-						})
-
-						It("sends the no-invitation immediately", func() {
-							Ω(le()).Should(HaveSubject("No Saturday Bible Park Frisbee This Week"))
-							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-							Ω(le()).Should(HaveText(ContainSubstring("On account of weather...\n\n:(\n\nNo Saturday game this week.  We'll try again next week!")))
-							Ω(le()).Should(HaveHTML(ContainSubstring("On account of <strong>weather</strong>&hellip;")))
-							Ω(disco.GetSnapshot()).Should(HaveState(StateNoInviteSent))
-						})
-					})
-				})
-
-				Describe("handling malformed commands and replies", func() {
-					Context("when the reply subject doesn't match", func() {
-						It("tells the boss", func() {
-							bossToDisco("Re: [floop] hey", "/approve")
-							Eventually(le).Should(HaveSubject("Re: [floop] hey"))
-							Ω(le()).Should(HaveText(ContainSubstring("invalid reply subject: Re: [floop] hey")))
-						})
-					})
-
-					Context("when the reply body doesn't match a known command", func() {
-						It("tells the boss", func() {
-							bossToDisco("Re: [invite-approval-request] hey", "/yeppers")
-							Eventually(le).Should(HaveSubject("Re: [invite-approval-request] hey"))
-							Ω(le()).Should(HaveText(ContainSubstring("invalid command in reply, must be one of /approve, /yes, /shipit, /deny, /no, /delay <int>, /abort, or /RESET-RESET-RESET")))
-						})
-					})
-				})
-
-				Describe("badgering users: after the invite is sent - when there is no quorum yet", func() {
-					var approvalRequest mail.Email
-					BeforeEach(func() {
+					It("changes nothing when the invitation fails to send", func() {
+						outbox.SetError(fmt.Errorf("boom"))
+						err := dash(DashboardCommand{CommandType: DashboardRunPoll})
+						Ω(err).Should(MatchError(ContainSubstring("boom")))
 						Ω(disco.GetSnapshot()).Should(HaveState(StatePending))
-						clock.Fire()
-						Eventually(disco.GetSnapshot).Should(HaveState(StateRequestedInviteApproval))
-						clock.Fire()
-						Eventually(disco.GetSnapshot).Should(HaveState(StateInviteSent))
-						bossToDisco("/set player@example.com 7")
-						Eventually(disco.GetSnapshot).Should(HaveCount(7)) // no quorum yet
+						Ω(disco.GetSnapshot()).Should(HavePoll(false))
 
+						outbox.SetError(nil)
+						startPoll()
+						Ω(disco.GetSnapshot()).Should(HaveState(StateInviteSent))
+						Ω(disco.GetSnapshot()).Should(HavePoll(true))
+					})
+				})
+
+				Describe("calling game on and no game", func() {
+					inPlanSent := func() { fire(StatePlanSent) }
+					inInviteSent := func() { startPoll(); setCount(playerEmail, 7); setCount("onsijoe@gmail.com", 1) }
+					inBadgerAsk := func() { startPoll(); setCount(playerEmail, 7); fire(StateRequestedBadgerApproval) }
+					inGameOnAsk := func() { startPoll(); setCount(playerEmail, 8); fire(StateRequestedGameOnApproval) }
+					inNoGameAsk := func() {
+						startPoll()
+						setCount(playerEmail, 7)
+						fire(StateRequestedBadgerApproval)
+						fire(StateBadgerSent)
+						fire(StateRequestedNoGameApproval)
+					}
+					inPaused := func() { Ω(dash(DashboardCommand{CommandType: DashboardPause})).Should(Succeed()) }
+
+					DescribeTable("game on now",
+						func(prepare func(), poll bool) {
+							prepare()
+							outbox.Clear()
+							Ω(dash(DashboardCommand{CommandType: DashboardGameOn, Message: "LETS **GO**"})).Should(Succeed())
+							Ω(disco.GetSnapshot()).Should(HaveState(StateGameOnSent))
+							Ω(outbox.Emails()).Should(HaveLen(1))
+							Ω(le()).Should(HaveSubject("GAME ON THIS SATURDAY! " + gameDate))
+							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+							Ω(le()).Should(HaveText(HavePrefix("LETS GO")))
+							Ω(le()).Should(HaveHTML(ContainSubstring("LETS <strong>GO</strong>")))
+							Ω(le()).Should(HaveText(ContainSubstring("GAME ON for " + gameDate)))
+							if poll {
+								Ω(le()).Should(HaveText(ContainSubstring("We have quorum!")))
+								Ω(le()).Should(HaveText(ContainSubstring("Players: ")))
+							} else {
+								Ω(le()).Should(HaveNoCounts())
+							}
+							clock.Fire()
+							Ω(clock.Time()).Should(BeOn(time.Saturday, 6, testConfig.Offset))
+						},
+						Entry("from pending, in a week with no poll", func() {}, false),
+						Entry("from plan_sent", inPlanSent, false),
+						Entry("from invite_sent, in a poll week", inInviteSent, true),
+						Entry("from a badger ask", inBadgerAsk, true),
+						Entry("from a game on ask", inGameOnAsk, true),
+						Entry("from a no game ask", inNoGameAsk, true),
+						Entry("from paused, in a week with no poll", inPaused, false),
+					)
+
+					DescribeTable("no game now",
+						func(prepare func(), poll bool) {
+							prepare()
+							outbox.Clear()
+							Ω(dash(DashboardCommand{CommandType: DashboardNoGame, Message: "TOO MUCH **SNOW**"})).Should(Succeed())
+							Ω(disco.GetSnapshot()).Should(HaveState(StateNoGameSent))
+							Ω(outbox.Emails()).Should(HaveLen(1))
+							Ω(le()).Should(HaveSubject("No Saturday Game This Week " + gameDate))
+							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+							Ω(le()).Should(HaveText(HavePrefix("TOO MUCH SNOW")))
+							Ω(le()).Should(HaveHTML(ContainSubstring("TOO MUCH <strong>SNOW</strong>")))
+							Ω(le()).Should(HaveText(ContainSubstring("No Saturday game this week.")))
+							if poll {
+								Ω(le()).Should(HaveText(ContainSubstring("Here are the folks who've signed up so far:")))
+								Ω(le()).Should(HaveText(ContainSubstring("missed your reply")))
+							} else {
+								Ω(le()).Should(HaveNoCounts())
+							}
+							clock.Fire()
+							Eventually(disco.GetSnapshot).Should(HaveState(StatePending))
+							Ω(clock.Time()).Should(BeOn(time.Saturday, 12, testConfig.Offset))
+						},
+						Entry("from pending, in a week with no poll", func() {}, false),
+						Entry("from plan_sent", inPlanSent, false),
+						Entry("from invite_sent, in a poll week", inInviteSent, true),
+						Entry("from a badger ask", inBadgerAsk, true),
+						Entry("from a game on ask", inGameOnAsk, true),
+						Entry("from paused, in a week with no poll", inPaused, false),
+					)
+
+					It("reports a failure to send without changing state", func() {
+						fire(StatePlanSent)
+						outbox.SetError(fmt.Errorf("boom"))
+						Ω(dash(DashboardCommand{CommandType: DashboardGameOn})).Should(MatchError(ContainSubstring("boom")))
+						Ω(dash(DashboardCommand{CommandType: DashboardNoGame})).Should(MatchError(ContainSubstring("boom")))
+						Ω(disco.GetSnapshot()).Should(HaveState(StatePlanSent))
+					})
+				})
+
+				Describe("pausing", func() {
+					It("jumps to abort without sending any e-mail, and the next clock tick resets the system", func() {
+						fire(StatePlanSent)
+						outbox.Clear()
+						Ω(dash(DashboardCommand{CommandType: DashboardPause})).Should(Succeed())
+						Ω(disco.GetSnapshot()).Should(HaveState(StateAbort))
+						clock.Fire()
+						Ω(clock.Time()).Should(BeOn(time.Saturday, 12, testConfig.Offset))
+						Eventually(disco.GetSnapshot).Should(HaveState(StatePending))
+						Ω(outbox.Emails()).Should(BeEmpty())
+					})
+
+					It("stops the scheduled game on", func() {
+						fire(StatePlanSent)
+						Ω(dash(DashboardCommand{CommandType: DashboardPause})).Should(Succeed())
 						outbox.Clear()
 						clock.Fire()
-						Eventually(le).ShouldNot(BeZero())
+						Eventually(disco.GetSnapshot).Should(HaveState(StatePending))
+						Ω(outbox.Emails()).Should(BeEmpty())
+					})
+
+					It("is refused when already paused", func() {
+						Ω(dash(DashboardCommand{CommandType: DashboardPause})).Should(Succeed())
+						Ω(dash(DashboardCommand{CommandType: DashboardPause})).Should(MatchError(ContainSubstring("already paused")))
+						Ω(disco.GetSnapshot()).Should(HaveState(StateAbort))
+					})
+				})
+
+				Describe("resetting", func() {
+					BeforeEach(func() {
+						startPoll()
+						setCount("onsijoe@gmail.com", 3)
+						Ω(disco.GetSnapshot()).Should(HaveCount(3))
+					})
+
+					It("wipes the week, turns the poll off, and keeps the boss' link", func() {
+						guid := disco.GetSnapshot().BossGUID
+						Ω(dash(DashboardCommand{CommandType: DashboardReset})).Should(Succeed())
+						Ω(disco.GetSnapshot()).Should(HaveState(StatePending))
+						Ω(disco.GetSnapshot()).Should(HaveCount(0))
+						Ω(disco.GetSnapshot()).Should(HavePoll(false))
+						Ω(disco.GetSnapshot().BossGUID).Should(Equal(guid))
+
+						clock.Fire()
+						Ω(clock.Time()).Should(BeOn(time.Tuesday, 6, testConfig.Offset))
+						Eventually(disco.GetSnapshot).Should(HaveState(StatePlanSent))
+					})
+				})
+
+				Describe("setting counts", func() {
+					It("is refused when there is no poll", func() {
+						Ω(dash(DashboardCommand{CommandType: DashboardSetCount, EmailAddress: "onsijoe@gmail.com", Count: 2})).Should(MatchError(ContainSubstring("no poll")))
+						Ω(disco.GetSnapshot()).Should(HaveCount(0))
+					})
+
+					Context("when there is a poll", func() {
+						BeforeEach(func() {
+							startPoll()
+							outbox.Clear()
+						})
+
+						It("allows the boss to add players, silently", func() {
+							setCount("Onsi Fakhouri <onsijoe@gmail.com>", 2)
+							Ω(disco.GetSnapshot()).Should(HaveCount(2))
+							Ω(disco.GetSnapshot()).Should(HaveParticipantWithCount("onsijoe@gmail.com", 2))
+							Ω(outbox.Emails()).Should(BeEmpty())
+						})
+
+						It("allows the boss to set multiple players and change a player's count", func() {
+							setCount("Onsi onsijoe@gmail.com", 2)
+							setCount("player@example.com", 4)
+							Ω(disco.GetSnapshot()).Should(HaveCount(6))
+
+							setCount("Onsi Fakhouri <onsijoe@gmail.com>", 6)
+							Ω(disco.GetSnapshot()).Should(HaveCount(10))
+							Ω(disco.GetSnapshot()).Should(HaveParticipantWithCount("onsijoe@gmail.com", 6))
+							Ω(disco.GetSnapshot()).Should(HaveParticipantWithCount("player@example.com", 4))
+							Ω(disco.GetSnapshot().Participants[0].Address).Should(Equal(mail.EmailAddress("Onsi Fakhouri <onsijoe@gmail.com>"))) // we updated the name!
+
+							setCount("player@example.com", 0)
+							Ω(disco.GetSnapshot()).Should(HaveCount(6))
+						})
+
+						It("does not invent relevant emails for counts set on the dashboard", func() {
+							setCount("player@example.com", 4)
+							Ω(disco.GetSnapshot().Participants[0].RelevantEmails).Should(BeEmpty())
+						})
+
+						It("refuses a negative count and a missing address", func() {
+							Ω(dash(DashboardCommand{CommandType: DashboardSetCount, EmailAddress: "onsijoe@gmail.com", Count: -1})).Should(MatchError(ContainSubstring("negative")))
+							Ω(dash(DashboardCommand{CommandType: DashboardSetCount, EmailAddress: "  ", Count: 1})).Should(MatchError(ContainSubstring("address is required")))
+							Ω(disco.GetSnapshot()).Should(HaveCount(0))
+						})
+					})
+				})
+
+				Describe("answering an ask that is stale", func() {
+					BeforeEach(func() {
+						startPoll()
+						setCount(playerEmail, 8)
+						fire(StateRequestedGameOnApproval)
+						outbox.Clear()
+					})
+
+					DescribeTable("approve, deny and delay",
+						func(commandType DashboardCommandType) {
+							err := dash(DashboardCommand{CommandType: commandType, State: StateRequestedBadgerApproval, Hours: 1})
+							Ω(err).Should(MatchError(ContainSubstring("out of date")))
+							Ω(disco.GetSnapshot()).Should(HaveState(StateRequestedGameOnApproval))
+							Ω(outbox.Emails()).Should(BeEmpty())
+						},
+						Entry("approve", DashboardApprove),
+						Entry("deny", DashboardDeny),
+						Entry("delay", DashboardDelay),
+					)
+
+					It("tells the boss they're too late when the ask timed out and was sent on its own", func() {
+						fire(StateGameOnSent)
+						outbox.Clear()
+						err := ask(DashboardApprove, StateRequestedGameOnApproval, "")
+						Ω(err).Should(MatchError(ContainSubstring("out of date")))
+						Ω(err).Should(MatchError(ContainSubstring(string(StateGameOnSent))))
+						Ω(disco.GetSnapshot()).Should(HaveState(StateGameOnSent))
+						Ω(outbox.Emails()).Should(BeEmpty())
+					})
+
+					It("refuses an answer when disco isn't waiting on anything, even if the page's state is right", func() {
+						fire(StateGameOnSent)
+						outbox.Clear()
+						err := ask(DashboardApprove, StateGameOnSent, "")
+						Ω(err).Should(MatchError(ContainSubstring("isn't waiting on you")))
+						Ω(outbox.Emails()).Should(BeEmpty())
+					})
+
+					It("refuses a delay of zero or fewer hours", func() {
+						Ω(dash(DashboardCommand{CommandType: DashboardDelay, State: StateRequestedGameOnApproval, Hours: 0})).Should(MatchError(ContainSubstring("more than 0 hours")))
+						Ω(dash(DashboardCommand{CommandType: DashboardDelay, State: StateRequestedGameOnApproval, Hours: -2})).Should(MatchError(ContainSubstring("more than 0 hours")))
+						outbox.Clear()
+						fire(StateGameOnSent)
+						Ω(clock.Time()).Should(BeOn(time.Thursday, 18, testConfig.Offset)) //the timer did not move
+					})
+				})
+			})
+
+			Describe("a week with no poll", func() {
+				var plan mail.Email
+
+				Describe("Tuesday at 6am", func() {
+					BeforeEach(func() {
+						fire(StatePlanSent)
+						plan = le()
+					})
+
+					It("emails the plan to the boss, and only the boss", func() {
+						Ω(clock.Time()).Should(BeOn(time.Tuesday, 6, testConfig.Offset))
+						Ω(outbox.Emails()).Should(HaveLen(1))
+						Ω(plan).Should(HaveSubject("Plan Saturday " + gameDate))
+						Ω(plan).Should(BeFrom(conf.SaturdayDiscoEmail))
+						Ω(plan).Should(BeSentTo(conf.BossEmail))
+						Ω(plan).Should(HaveText(ContainSubstring("Forecast: 🌤️ Partly Cloud: 😎 72ºF | 💧 10% | 💨 8 mph")))
+						Ω(plan).Should(HaveText(ContainSubstring("Looks fine, no poll needed")))
+						Ω(plan).Should(HaveText(ContainSubstring("game on goes out on its own " + fridayCall().Format("Monday 1/2 3:04pm"))))
+						Ω(plan).Should(HaveText(ContainSubstring(bossURL())))
+						Ω(plan).Should(HaveHTML(ContainSubstring(`<a href="` + bossURL() + `" target="_blank">`)))
+						Ω(disco.GetSnapshot()).Should(HavePoll(false))
+					})
+
+					It("sends no further e-mail until Friday at 6am", func() {
+						Ω(disco.GetSnapshot().NextEvent).Should(BeOn(time.Friday, 6, testConfig.Offset))
+						Consistently(outbox.Emails).Should(HaveLen(1))
+					})
+				})
+
+				It("recommends a poll in the plan when the forecast is bad", func() {
+					forecaster.SetForecast(weather.Forecast{
+						Temperature:                28,
+						TemperatureUnit:            "F",
+						WindSpeed:                  "10 to 20 mph",
+						ProbabilityOfPrecipitation: 60,
+						ShortForecast:              "Snow",
+					})
+					fire(StatePlanSent)
+					Ω(le()).Should(HaveText(ContainSubstring("Consider a poll: 28°F, wind 20 mph, 60% chance of precipitation")))
+				})
+
+				It("says so when there is no forecast", func() {
+					forecaster.SetError(fmt.Errorf("no forecast"))
+					fire(StatePlanSent)
+					Ω(le()).Should(HaveText(ContainSubstring("No forecast yet")))
+				})
+
+				It("sends game on, without counts, on Friday at 6am, then the reminder on Saturday at 6am, then resets with a new link and no poll", func() {
+					fire(StatePlanSent)
+					outbox.Clear()
+					guid := disco.GetSnapshot().BossGUID
+
+					fire(StateGameOnSent)
+					Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
+					Ω(outbox.Emails()).Should(HaveLen(1))
+					Ω(le()).Should(HaveSubject("GAME ON THIS SATURDAY! " + gameDate))
+					Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
+					Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+					Ω(le()).Should(HaveText(ContainSubstring("GAME ON for " + gameDate)))
+					Ω(le()).Should(HaveText(ContainSubstring("Where: James Bible Park")))
+					Ω(le()).Should(HaveText(ContainSubstring("Weather Forecast: 🌤️ Partly Cloud: 😎 72ºF | 💧 10% | 💨 8 mph")))
+					Ω(le()).Should(HaveNoCounts())
+					Ω(le()).Should(HaveHTML(Not(ContainSubstring("Players"))))
+
+					fire(StateReminderSent)
+					Ω(clock.Time()).Should(BeOn(time.Saturday, 6, testConfig.Offset))
+					Ω(le()).Should(HaveSubject("Reminder: GAME ON TODAY! " + gameDate))
+					Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+					Ω(le()).Should(HaveText(ContainSubstring("Join us, we're playing today!")))
+					Ω(le()).Should(HaveText(ContainSubstring("Weather Forecast: 🌤️ Partly Cloud: 😎 72ºF | 💧 10% | 💨 8 mph")))
+					Ω(le()).Should(HaveNoCounts())
+
+					fire(StatePending)
+					Ω(clock.Time()).Should(BeOn(time.Saturday, 12, testConfig.Offset))
+					Ω(outbox.Emails()).Should(HaveLen(2))
+					Ω(disco.GetSnapshot().BossGUID).ShouldNot(Equal(guid))
+					Ω(disco.GetSnapshot()).Should(HavePoll(false))
+				})
+
+				It("retries the plan in five minutes when it fails to send", func() {
+					outbox.SetError(fmt.Errorf("boom"))
+					clock.Fire()
+					Eventually(le).Should(HaveSubject("Help!"))
+					Ω(clock.Time()).Should(BeOn(time.Tuesday, 6, testConfig.Offset))
+					Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
+					Ω(le()).Should(BeSentTo(conf.BossEmail))
+					Ω(le()).Should(HaveText(ContainSubstring("boom")))
+					Ω(le()).Should(HaveText(ContainSubstring("Plan Saturday " + gameDate))) // the email we were trying to send is sent
+					Ω(disco.GetSnapshot()).Should(HaveState(StatePending))
+
+					outbox.SetError(nil)
+					clock.Fire()
+					Ω(clock.Time()).Should(BeOn(time.Tuesday, 6, 5+testConfig.Offset))
+					Eventually(disco.GetSnapshot).Should(HaveState(StatePlanSent))
+					Eventually(le).Should(HaveSubject("Plan Saturday " + gameDate))
+				})
+			})
+
+			Describe("a poll week", func() {
+				var approvalRequest mail.Email
+
+				Describe("after the poll starts - when there is no quorum yet", func() {
+					BeforeEach(func() {
+						startPoll()
+						setCount(playerEmail, 7)
+						Ω(disco.GetSnapshot()).Should(HaveCount(7)) // no quorum yet
+
+						outbox.Clear()
+						fire(StateRequestedBadgerApproval)
 						approvalRequest = le()
 					})
 
-					It("asks for permission to badger users on Thursday at 10am", func() {
+					It("asks for permission to badger users on Thursday at 2pm, pointing at the dashboard", func() {
 						Ω(clock.Time()).Should(BeOn(time.Thursday, 14, testConfig.Offset))
-						Ω(le()).Should(HaveSubject("[badger-approval-request] Can I badger folks?"))
-						Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-						Ω(le()).Should(BeSentTo(conf.BossEmail))
-						Ω(le()).Should(HaveText(ContainSubstring("Respond with /approve")))
-						Ω(le()).Should(HaveText(ContainSubstring("Ignore this e-mail to have me send the badger eventually (on %s)", clock.Time().Add(4*time.Hour).Format("Monday 1/2 3:04pm"))))
-						Ω(le()).Should(HaveText(ContainSubstring("--- Badger Email ---\nSubject: Last Call! " + gameDate)))
-						Ω(le()).Should(HaveHTML(BeEmpty()))
-						Ω(disco.GetSnapshot()).Should(HaveState(StateRequestedBadgerApproval))
+						Ω(approvalRequest).Should(HaveSubject("Can I badger folks?"))
+						Ω(approvalRequest).Should(BeFrom(conf.SaturdayDiscoEmail))
+						Ω(approvalRequest).Should(BeSentTo(conf.BossEmail))
+						Ω(approvalRequest).Should(HaveText(ContainSubstring(bossURL())))
+						Ω(approvalRequest).Should(HaveHTML(ContainSubstring(`<a href="` + bossURL() + `" target="_blank">`)))
+						Ω(approvalRequest).Should(HaveText(ContainSubstring("I'll send the badger on my own " + in4Hours())))
+						Ω(approvalRequest).Should(HaveText(ContainSubstring("Subject: Last Call! " + gameDate)))
+						Ω(approvalRequest).Should(HaveText(ContainSubstring("We're still short.")))
+						Ω(approvalRequest).Should(HaveText(Not(ContainSubstring("/approve"))))
+						Ω(approvalRequest).Should(HaveText(ContainSubstring("Current State: invite sent")))
+						Ω(approvalRequest).Should(HaveText(ContainSubstring("player@example.com: 7")))
 					})
 
-					Context("if there is still no quorum after time has elapsed", func() {
-						Context("if the boss doesn't reply", func() {
-							BeforeEach(func() {
-								outbox.Clear()
-								clock.Fire()
-								Eventually(le).ShouldNot(BeZero())
-							})
+					It("sends the badger after ~4 hours if the boss doesn't answer", func() {
+						outbox.Clear()
+						fire(StateBadgerSent)
+						Ω(clock.Time()).Should(BeOn(time.Thursday, 18, testConfig.Offset))
+						Ω(le()).Should(HaveSubject("Last Call! " + gameDate))
+						Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
+						Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+						Ω(le()).Should(HaveText(ContainSubstring("We're still short.")))
+						Ω(le()).Should(HaveText(ContainSubstring("player (7)")))
 
-							It("sends the badger after ~4 hours", func() {
-								Ω(clock.Time()).Should(BeOn(time.Thursday, 18, testConfig.Offset))
-								Ω(le()).Should(HaveSubject("Last Call! " + gameDate))
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-								Ω(le()).Should(HaveText(ContainSubstring("We're still short.")))
-								Ω(le()).Should(HaveText(ContainSubstring("player (7)")))
-								Ω(disco.GetSnapshot()).Should(HaveState(StateBadgerSent))
-							})
+						By("refusing the boss' late answer")
+						err := ask(DashboardApprove, StateRequestedBadgerApproval, "")
+						Ω(err).Should(MatchError(ContainSubstring("out of date")))
+						Ω(disco.GetSnapshot()).Should(HaveState(StateBadgerSent))
 
-							It("checks for quorum on Friday morning", func() {
-								clock.Fire()
-								Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
-							})
+						By("checking for quorum on Friday morning")
+						clock.Fire()
+						Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
+					})
 
-							Context("if the boss then replies", func() {
-								BeforeEach(func() {
-									outbox.Clear()
-									handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/approve"))
-									Eventually(le).ShouldNot(BeZero())
-								})
+					It("sends the badger immediately when the boss approves, with their message on top", func() {
+						outbox.Clear()
+						Ω(ask(DashboardApprove, StateRequestedBadgerApproval, "We only have **FIVE**.")).Should(Succeed())
+						Ω(le()).Should(HaveSubject("Last Call! " + gameDate))
+						Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
+						Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+						Ω(le()).Should(HaveText(ContainSubstring("We only have FIVE.")))
+						Ω(le()).Should(HaveText(ContainSubstring("We're still short.")))
+						Ω(le()).Should(HaveHTML(ContainSubstring("We only have <strong>FIVE</strong>.")))
+						Ω(disco.GetSnapshot()).Should(HaveState(StateBadgerSent))
 
-								It("tells the boss they're too late", func() {
-									Ω(le()).Should(HaveSubject("Re: [badger-approval-request] Can I badger folks?"))
-									Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-									Ω(le()).Should(BeSentTo(conf.BossEmail))
-									Ω(le()).Should(HaveText(ContainSubstring("You sent me this e-mail, but my current state is: badger_sent")))
-									Ω(le()).Should(HaveText(ContainSubstring("> /approve")))
-									Ω(le()).Should(HaveHTML(BeEmpty()))
-									Ω(disco.GetSnapshot()).Should(HaveState(StateBadgerSent))
-								})
-							})
-						})
+						clock.Fire()
+						Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
+					})
 
-						Context("if the boss replies in the affirmative", func() {
-							BeforeEach(func() {
-								outbox.Clear()
-								handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/approve"))
-								Eventually(le).ShouldNot(BeZero())
-							})
+					It("delays the badger by the requested hours", func() {
+						outbox.Clear()
+						Ω(dash(DashboardCommand{CommandType: DashboardDelay, State: StateRequestedBadgerApproval, Hours: 1})).Should(Succeed())
+						Ω(disco.GetSnapshot()).Should(HaveState(StateRequestedBadgerApproval))
+						Ω(outbox.Emails()).Should(BeEmpty())
 
-							It("sends the badger immediately", func() {
-								Ω(le()).Should(HaveSubject("Last Call! " + gameDate))
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-								Ω(le()).Should(HaveText(ContainSubstring("We're still short.")))
-								Ω(le()).Should(HaveHTML(ContainSubstring("<strong>")))
-								Ω(disco.GetSnapshot()).Should(HaveState(StateBadgerSent))
-								fmt.Println(le().HTML)
-							})
+						fire(StateBadgerSent)
+						Ω(clock.Time()).Should(BeOn(time.Thursday, 19, testConfig.Offset)) // 1 hour later
+						Ω(le()).Should(HaveSubject("Last Call! " + gameDate))
+					})
 
-							It("checks for quorum on Friday morning", func() {
-								clock.Fire()
-								Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
-							})
+					It("sends no e-mail when the boss denies, and checks for quorum on Friday morning", func() {
+						outbox.Clear()
+						Ω(ask(DashboardDeny, StateRequestedBadgerApproval, "")).Should(Succeed())
+						Ω(disco.GetSnapshot()).Should(HaveState(StateBadgerNotSent))
+						Ω(outbox.Emails()).Should(BeEmpty())
 
-						})
+						clock.Fire()
+						Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
+					})
 
-						Context("if the boss replies in the affirmative with an additional message", func() {
-							BeforeEach(func() {
-								outbox.Clear()
-								handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/approve\n\nWe only have **FIVE**."))
-								Eventually(le).ShouldNot(BeZero())
-							})
+					It("asks for no-game approval on Friday morning if there is still no quorum after the badger", func() {
+						Ω(ask(DashboardApprove, StateRequestedBadgerApproval, "")).Should(Succeed())
+						outbox.Clear()
+						fire(StateRequestedNoGameApproval)
+						Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
+						Ω(le()).Should(HaveSubject("Can I call NO GAME?"))
+						Ω(le()).Should(BeSentTo(conf.BossEmail))
+					})
 
-							It("sends the badger immediately", func() {
-								Ω(le()).Should(HaveSubject("Last Call! " + gameDate))
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-								Ω(le()).Should(HaveText(ContainSubstring("We only have FIVE.")))
-								Ω(le()).Should(HaveText(ContainSubstring("We're still short.")))
-								Ω(le()).Should(HaveHTML(ContainSubstring("We only have <strong>FIVE</strong>.")))
-								Ω(disco.GetSnapshot()).Should(HaveState(StateBadgerSent))
-							})
+					It("asks for game-on approval on Friday morning if there is quorum after the badger", func() {
+						Ω(ask(DashboardApprove, StateRequestedBadgerApproval, "")).Should(Succeed())
+						setCount("onsijoe@gmail.com", 1)
+						Ω(disco.GetSnapshot()).Should(HaveCount(8)) // quorum!
+						outbox.Clear()
+						fire(StateRequestedGameOnApproval)
+						Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
+						Ω(le()).Should(HaveSubject("Can I call GAME ON?"))
+						Ω(le()).Should(BeSentTo(conf.BossEmail))
+					})
 
-							It("checks for quorum on Friday morning", func() {
-								clock.Fire()
-								Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
-							})
-						})
+					It("asks for no-game approval on Friday morning if the badger was denied and there is still no quorum", func() {
+						Ω(ask(DashboardDeny, StateRequestedBadgerApproval, "")).Should(Succeed())
+						outbox.Clear()
+						fire(StateRequestedNoGameApproval)
+						Ω(le()).Should(HaveSubject("Can I call NO GAME?"))
+					})
 
-						Context("if the boss asks for a delay", func() {
-							BeforeEach(func() {
-								outbox.Clear()
-								handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/delay 1"))
-							})
-
-							It("acknowledges the request and delays sending the invite by that many hours", func() {
-								Eventually(le).ShouldNot(BeZero())
-								Ω(le()).Should(HaveSubject("Re: [badger-approval-request] Can I badger folks?"))
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.BossEmail))
-								Ω(le()).Should(HaveText(ContainSubstring("I've delayed sending the badger email by 1 hours")))
-
-								outbox.Clear()
-								clock.Fire()
-								Eventually(le).Should(HaveSubject("Last Call! " + gameDate))
-								Ω(clock.Time()).Should(BeOn(time.Thursday, 19, testConfig.Offset)) // 1 hour later
-							})
-						})
-
-						Context("if the boss replies in the negative", func() {
-							BeforeEach(func() {
-								outbox.Clear()
-								handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/no"))
-								Eventually(disco.GetSnapshot).Should(HaveState(StateBadgerNotSent))
-							})
-
-							It("sends no e-mail", func() {
-								Consistently(le).Should(BeZero())
-							})
-
-							It("checks for quorum on Friday morning", func() {
-								clock.Fire()
-								Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
-							})
-						})
+					It("asks for game-on approval on Friday morning if the badger was denied but quorum came anyway", func() {
+						Ω(ask(DashboardDeny, StateRequestedBadgerApproval, "")).Should(Succeed())
+						setCount("onsijoe@gmail.com", 1)
+						outbox.Clear()
+						fire(StateRequestedGameOnApproval)
+						Ω(le()).Should(HaveSubject("Can I call GAME ON?"))
 					})
 
 					Context("if quorum is attained before the boss replies or the badger is sent", func() {
 						BeforeEach(func() {
 							clock.SetTime(clock.Time().Add(time.Hour)) // an hour later, i.e. the badger hasn't triggered yet
+							setCount("onsijoe@gmail.com", 1)
+							Ω(disco.GetSnapshot()).Should(HaveCount(8)) // quorum!
 							outbox.Clear()
-							bossToDisco("/set onsijoe@gmail.com 1")
-							Eventually(disco.GetSnapshot).Should(HaveCount(8)) // quorum!
 						})
 
-						Context("when its time to send the badger", func() {
-							BeforeEach(func() {
-								outbox.Clear()
-								clock.Fire()
-							})
-
-							It("sends the game-on approval email instead", func() {
-								Eventually(disco.GetSnapshot).Should(HaveState(StateRequestedGameOnApproval))
-								Ω(clock.Time()).Should(BeOn(time.Thursday, 18, testConfig.Offset)) //the auto-badger time
-								Ω(le()).Should(HaveSubject("[game-on-approval-request] Can I call GAME ON?"))
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.BossEmail))
-								Ω(le()).Should(HaveText(ContainSubstring("Respond with /approve")))
-								Ω(le()).Should(HaveText(ContainSubstring("Ignore this e-mail to have me send the game on eventually (on %s)", clock.Time().Add(4*time.Hour).Format("Monday 1/2 3:04pm"))))
-								Ω(le()).Should(HaveText(ContainSubstring("--- Game On Email ---\nSubject: GAME ON THIS SATURDAY! " + gameDate)))
-								Ω(le()).Should(HaveHTML(BeEmpty()))
-							})
-						})
-
-						Context("when the boss approves the badger", func() {
-							BeforeEach(func() {
-								outbox.Clear()
-								handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/approve"))
-								Eventually(le).Should(HaveSubject("Last Call! " + gameDate))
-							})
-
-							It("sends the badger anyway", func() {
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-								Ω(le()).Should(HaveText(ContainSubstring("We're still short.")))
-								Ω(le()).Should(HaveHTML(ContainSubstring("<strong>")))
-								Ω(disco.GetSnapshot()).Should(HaveState(StateBadgerSent))
-							})
-
-							It("checks for quorum on Friday morning", func() {
-								clock.Fire()
-								Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
-							})
-						})
-					})
-
-					Describe("if, after the badger is sent, there is quorum", func() {
-						BeforeEach(func() {
-							handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/approve"))
-							Eventually(le).Should(HaveSubject("Last Call! " + gameDate))
-							bossToDisco("/set onsijoe@gmail.com 1")
-							Eventually(disco.GetSnapshot).Should(HaveCount(8)) // quorum!
-						})
-
-						It("requests game-on approval on Friday morning", func() {
-							clock.Fire()
-							Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
-							Eventually(le).Should(HaveSubject("[game-on-approval-request] Can I call GAME ON?"))
+						It("sends the game-on approval email instead when it's time to send the badger", func() {
+							fire(StateRequestedGameOnApproval)
+							Ω(clock.Time()).Should(BeOn(time.Thursday, 18, testConfig.Offset)) //the auto-badger time
+							Ω(le()).Should(HaveSubject("Can I call GAME ON?"))
 							Ω(le()).Should(BeSentTo(conf.BossEmail))
-							Ω(disco.GetSnapshot()).Should(HaveState(StateRequestedGameOnApproval))
-						})
-					})
-
-					Describe("if, after the badger is sent, there is still no quorum", func() {
-						BeforeEach(func() {
-							handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/approve"))
-							Eventually(le).Should(HaveSubject("Last Call! " + gameDate))
+							Ω(le()).Should(HaveText(ContainSubstring("on my own " + in4Hours())))
+							Ω(le()).Should(HaveText(ContainSubstring("Subject: GAME ON THIS SATURDAY! " + gameDate)))
 						})
 
-						It("requests no-game approval on Friday morning", func() {
-							clock.Fire()
-							Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
-							Eventually(le).Should(HaveSubject("[no-game-approval-request] Can I call NO GAME?"))
-							Ω(le()).Should(BeSentTo(conf.BossEmail))
-							Ω(disco.GetSnapshot()).Should(HaveState(StateRequestedNoGameApproval))
-						})
-					})
-
-					Describe("if, the badger is not sent, but there comes to be quorum", func() {
-						BeforeEach(func() {
-							handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/deny"))
-							Eventually(disco.GetSnapshot).Should(HaveState(StateBadgerNotSent))
-							bossToDisco("/set onsijoe@gmail.com 1")
-							Eventually(disco.GetSnapshot).Should(HaveCount(8)) // quorum!
-						})
-
-						It("requests game-on approval on Friday morning", func() {
-							clock.Fire()
-							Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
-							Eventually(le).Should(HaveSubject("[game-on-approval-request] Can I call GAME ON?"))
-							Ω(le()).Should(BeSentTo(conf.BossEmail))
-							Ω(disco.GetSnapshot()).Should(HaveState(StateRequestedGameOnApproval))
-						})
-					})
-
-					Describe("if, the badger is not sent and there is still no quorum", func() {
-						BeforeEach(func() {
-							handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/deny"))
-							Eventually(disco.GetSnapshot).Should(HaveState(StateBadgerNotSent))
-						})
-
-						It("requests no-game approval on Friday morning", func() {
-							clock.Fire()
-							Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
-							Eventually(le).Should(HaveSubject("[no-game-approval-request] Can I call NO GAME?"))
-							Ω(le()).Should(BeSentTo(conf.BossEmail))
-							Ω(disco.GetSnapshot()).Should(HaveState(StateRequestedNoGameApproval))
+						It("sends the badger anyway when the boss approves it", func() {
+							Ω(ask(DashboardApprove, StateRequestedBadgerApproval, "")).Should(Succeed())
+							Ω(le()).Should(HaveSubject("Last Call! " + gameDate))
+							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+							Ω(le()).Should(HaveText(ContainSubstring("We're still short.")))
+							Ω(disco.GetSnapshot()).Should(HaveState(StateBadgerSent))
 						})
 					})
 				})
 
-				Describe("after the invite is sent - when there is quorum", func() {
-					var approvalRequest mail.Email
+				Describe("after the poll starts - when there is quorum", func() {
 					BeforeEach(func() {
-						Ω(disco.GetSnapshot()).Should(HaveState(StatePending))
-						clock.Fire()
-						Eventually(disco.GetSnapshot).Should(HaveState(StateRequestedInviteApproval))
-						clock.Fire()
-						Eventually(disco.GetSnapshot).Should(HaveState(StateInviteSent))
-						bossToDisco("/set player@example.com 5")
-						Eventually(disco.GetSnapshot).Should(HaveCount(5))
-						bossToDisco("/set Onsi Fakhouri <onsijoe@gmail.com> 1")
-						Eventually(disco.GetSnapshot).Should(HaveCount(6))
-						bossToDisco("/set Josh McJoshson <josh@example.com> 2")
-						Eventually(disco.GetSnapshot).Should(HaveCount(8)) //quorum!
+						startPoll()
+						setCount(playerEmail, 5)
+						setCount("Onsi Fakhouri <onsijoe@gmail.com>", 1)
+						setCount("Josh McJoshson <josh@example.com>", 2)
+						Ω(disco.GetSnapshot()).Should(HaveCount(8)) //quorum!
 
 						outbox.Clear()
-						clock.Fire()
-						Eventually(le).ShouldNot(BeZero())
+						fire(StateRequestedGameOnApproval)
 						approvalRequest = le()
 					})
 
-					It("asks for permission to call game on Thursday at 10am", func() {
+					It("asks for permission to call game on Thursday at 2pm, previewing both outcomes", func() {
 						Ω(clock.Time()).Should(BeOn(time.Thursday, 14, testConfig.Offset))
-						Ω(le()).Should(HaveSubject("[game-on-approval-request] Can I call GAME ON?"))
-						Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-						Ω(le()).Should(BeSentTo(conf.BossEmail))
-						Ω(le()).Should(HaveText(ContainSubstring("Respond with /approve")))
-						Ω(le()).Should(HaveText(ContainSubstring("Ignore this e-mail to have me send the game on eventually (on %s)", clock.Time().Add(4*time.Hour).Format("Monday 1/2 3:04pm"))))
-						Ω(le()).Should(HaveText(ContainSubstring("--- Game On Email ---\nSubject: GAME ON THIS SATURDAY! " + gameDate)))
-						Ω(le()).Should(HaveHTML(BeEmpty()))
-						Ω(disco.GetSnapshot()).Should(HaveState(StateRequestedGameOnApproval))
+						Ω(approvalRequest).Should(HaveSubject("Can I call GAME ON?"))
+						Ω(approvalRequest).Should(BeFrom(conf.SaturdayDiscoEmail))
+						Ω(approvalRequest).Should(BeSentTo(conf.BossEmail))
+						Ω(approvalRequest).Should(HaveText(ContainSubstring(bossURL())))
+						Ω(approvalRequest).Should(HaveText(ContainSubstring("on my own " + in4Hours())))
+						Ω(approvalRequest).Should(HaveText(ContainSubstring("Subject: GAME ON THIS SATURDAY! " + gameDate)))
+						Ω(approvalRequest).Should(HaveText(ContainSubstring("Subject: No Saturday Game This Week " + gameDate)))
+						Ω(approvalRequest).Should(HaveText(ContainSubstring("We have quorum!")))
+						Ω(approvalRequest).Should(HaveText(Not(ContainSubstring("/approve"))))
+						Ω(approvalRequest).Should(HaveText(ContainSubstring("Total Count: 8")))
+						Ω(approvalRequest).Should(HaveText(ContainSubstring("Has Quorum: true")))
+						Ω(approvalRequest).Should(HaveHTML(ContainSubstring("<strong>Players</strong>: player <strong>(5)</strong>, Onsi and Josh <strong>(2)</strong>")))
 					})
 
-					Context("if there is still quorum after time has elapsed", func() {
-						Context("if the boss doesn't reply", func() {
-							BeforeEach(func() {
-								outbox.Clear()
-								clock.Fire()
-								Eventually(le).ShouldNot(BeZero())
-							})
+					Context("if the boss doesn't reply", func() {
+						It("sends the game on e-mail after ~4 hours, with counts, then the reminder, then resets", func() {
+							outbox.Clear()
+							fire(StateGameOnSent)
+							Ω(clock.Time()).Should(BeOn(time.Thursday, 18, testConfig.Offset))
+							Ω(le()).Should(HaveSubject("GAME ON THIS SATURDAY! " + gameDate))
+							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
+							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+							Ω(le()).Should(HaveText(ContainSubstring("We have quorum!  GAME ON for " + gameDate)))
+							Ω(le()).Should(HaveHTML(ContainSubstring("<strong>Players</strong>: player <strong>(5)</strong>, Onsi and Josh <strong>(2)</strong>")))
+							Ω(le()).Should(HaveHTML(ContainSubstring("<strong>Total</strong>: 8 🎉")))
 
-							It("sends the game on e-mail after ~4 hours", func() {
-								Ω(clock.Time()).Should(BeOn(time.Thursday, 18, testConfig.Offset))
-								Ω(le()).Should(HaveSubject("GAME ON THIS SATURDAY! " + gameDate))
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-								Ω(le()).Should(HaveText(ContainSubstring("We have quorum!  GAME ON for " + gameDate)))
-								Ω(le()).Should(HaveHTML(ContainSubstring("<strong>Players</strong>: player <strong>(5)</strong>, Onsi and Josh <strong>(2)</strong>")))
-								Ω(disco.GetSnapshot()).Should(HaveState(StateGameOnSent))
-							})
+							By("refusing the boss' late answer")
+							Ω(ask(DashboardApprove, StateRequestedGameOnApproval, "")).Should(MatchError(ContainSubstring("out of date")))
+							Ω(disco.GetSnapshot()).Should(HaveState(StateGameOnSent))
 
-							It("sends a reminder on Saturday morning and then resets", func() {
-								clock.Fire()
-								Ω(clock.Time()).Should(BeOn(time.Saturday, 6, testConfig.Offset))
-								Eventually(le).Should(HaveSubject("Reminder: GAME ON TODAY! " + gameDate))
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-								Ω(le()).Should(HaveText(ContainSubstring("Join us, we're playing today!")))
-								Ω(le()).Should(HaveHTML(ContainSubstring("<strong>Players</strong>: player <strong>(5)</strong>, Onsi and Josh <strong>(2)</strong>")))
+							By("sending the reminder with counts on Saturday morning")
+							fire(StateReminderSent)
+							Ω(clock.Time()).Should(BeOn(time.Saturday, 6, testConfig.Offset))
+							Ω(le()).Should(HaveSubject("Reminder: GAME ON TODAY! " + gameDate))
+							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
+							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+							Ω(le()).Should(HaveText(ContainSubstring("Join us, we're playing today!")))
+							Ω(le()).Should(HaveHTML(ContainSubstring("<strong>Players</strong>: player <strong>(5)</strong>, Onsi and Josh <strong>(2)</strong>")))
+							Ω(le()).Should(HaveHTML(ContainSubstring("<strong>Total</strong>: 8 🎉")))
 
-								clock.Fire()
-								Ω(clock.Time()).Should(BeOn(time.Saturday, 12, testConfig.Offset))
-								Eventually(disco.GetSnapshot).Should(HaveState(StatePending))
-							})
+							fire(StatePending)
+							Ω(clock.Time()).Should(BeOn(time.Saturday, 12, testConfig.Offset))
+							Ω(disco.GetSnapshot()).Should(HavePoll(false))
+							Ω(disco.GetSnapshot()).Should(HaveCount(0))
+						})
+					})
 
-							Context("if the boss then replies", func() {
-								BeforeEach(func() {
-									outbox.Clear()
-									handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/approve"))
-									Eventually(le).ShouldNot(BeZero())
-								})
+					Context("if the boss approves", func() {
+						It("sends the game-on email immediately, with counts, then the reminder", func() {
+							outbox.Clear()
+							Ω(ask(DashboardApprove, StateRequestedGameOnApproval, "")).Should(Succeed())
+							Ω(le()).Should(HaveSubject("GAME ON THIS SATURDAY! " + gameDate))
+							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
+							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+							Ω(le()).Should(HaveText(ContainSubstring("We have quorum!  GAME ON for " + gameDate)))
+							Ω(le()).Should(HaveHTML(ContainSubstring("<strong>Players</strong>: player <strong>(5)</strong>, Onsi and Josh <strong>(2)</strong>")))
+							Ω(disco.GetSnapshot()).Should(HaveState(StateGameOnSent))
 
-								It("tells the boss they're too late", func() {
-									Ω(le()).Should(HaveSubject("Re: [game-on-approval-request] Can I call GAME ON?"))
-									Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-									Ω(le()).Should(BeSentTo(conf.BossEmail))
-									Ω(le()).Should(HaveText(ContainSubstring("You sent me this e-mail, but my current state is: game_on_sent")))
-									Ω(le()).Should(HaveText(ContainSubstring("> /approve")))
-									Ω(le()).Should(HaveHTML(BeEmpty()))
-									Ω(disco.GetSnapshot()).Should(HaveState(StateGameOnSent))
-								})
-							})
-
+							fire(StateReminderSent)
+							Ω(clock.Time()).Should(BeOn(time.Saturday, 6, testConfig.Offset))
+							Ω(le()).Should(HaveSubject("Reminder: GAME ON TODAY! " + gameDate))
+							Ω(le()).Should(HaveHTML(ContainSubstring("<strong>Total</strong>: 8 🎉")))
 						})
 
-						Context("if the boss replies in the affirmative", func() {
-							BeforeEach(func() {
-								outbox.Clear()
-								handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/approve"))
-								Eventually(le).ShouldNot(BeZero())
-							})
+						It("includes the boss' message", func() {
+							outbox.Clear()
+							Ω(ask(DashboardApprove, StateRequestedGameOnApproval, "We have a **solid** group this week!")).Should(Succeed())
+							Ω(le()).Should(HaveText(ContainSubstring("We have a solid group this week!")))
+							Ω(le()).Should(HaveText(ContainSubstring("We have quorum!")))
+							Ω(le()).Should(HaveHTML(ContainSubstring("We have a <strong>solid</strong> group this week!")))
+							Ω(disco.GetSnapshot()).Should(HaveState(StateGameOnSent))
+						})
+					})
 
-							It("sends the game-on email immediately", func() {
-								Ω(le()).Should(HaveSubject("GAME ON THIS SATURDAY! " + gameDate))
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-								Ω(le()).Should(HaveText(ContainSubstring("We have quorum!  GAME ON for " + gameDate)))
-								Ω(le()).Should(HaveHTML(ContainSubstring("<strong>Players</strong>: player <strong>(5)</strong>, Onsi and Josh <strong>(2)</strong>")))
-								Ω(disco.GetSnapshot()).Should(HaveState(StateGameOnSent))
-							})
+					Context("if the boss asks for a delay", func() {
+						It("delays sending game on by that many hours", func() {
+							outbox.Clear()
+							Ω(dash(DashboardCommand{CommandType: DashboardDelay, State: StateRequestedGameOnApproval, Hours: 1})).Should(Succeed())
+							Ω(outbox.Emails()).Should(BeEmpty())
+							fire(StateGameOnSent)
+							Ω(clock.Time()).Should(BeOn(time.Thursday, 19, testConfig.Offset)) // 1 hour later
+							Ω(le()).Should(HaveSubject("GAME ON THIS SATURDAY! " + gameDate))
+						})
+					})
 
-							It("sends a reminder on Saturday morning", func() {
-								clock.Fire()
-								Ω(clock.Time()).Should(BeOn(time.Saturday, 6, testConfig.Offset))
-								Eventually(le).Should(HaveSubject("Reminder: GAME ON TODAY! " + gameDate))
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-								Ω(le()).Should(HaveText(ContainSubstring("Join us, we're playing today!")))
-								Ω(le()).Should(HaveHTML(ContainSubstring("<strong>Players</strong>: player <strong>(5)</strong>, Onsi and Josh <strong>(2)</strong>")))
-								Ω(le()).Should(HaveHTML(ContainSubstring("<strong>Total</strong>: 8 🎉")))
-							})
+					Context("if the boss denies", func() {
+						BeforeEach(func() {
+							outbox.Clear()
+							Ω(ask(DashboardDeny, StateRequestedGameOnApproval, "We have the numbers but the **weather** has turned :(")).Should(Succeed())
 						})
 
-						Context("if the boss replies in the affirmative with an additional message", func() {
-							BeforeEach(func() {
-								outbox.Clear()
-								handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/approve\n\nWe have a **solid** group this week!"))
-								Eventually(le).ShouldNot(BeZero())
-							})
+						It("sends the no-game email, with counts, and resets on Saturday at noon", func() {
+							Ω(le()).Should(HaveSubject("No Saturday Game This Week " + gameDate))
+							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
+							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+							Ω(le()).Should(HaveText(ContainSubstring("No Saturday game this week.  We'll try again next week!")))
+							Ω(le()).Should(HaveText(ContainSubstring("Here are the folks who've signed up so far: player (5), Onsi and Josh (2)")))
+							Ω(le()).Should(HaveHTML(ContainSubstring("the <strong>weather</strong> has turned")))
+							Ω(disco.GetSnapshot()).Should(HaveState(StateNoGameSent))
 
-							It("sends the game-on email immediately", func() {
-								Ω(le()).Should(HaveSubject("GAME ON THIS SATURDAY! " + gameDate))
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-								Ω(le()).Should(HaveText(ContainSubstring("We have quorum!")))
-								Ω(le()).Should(HaveText(ContainSubstring("We have a solid group this week!")))
-								Ω(le()).Should(HaveHTML(ContainSubstring("We have a <strong>solid</strong> group this week!")))
-								Ω(disco.GetSnapshot()).Should(HaveState(StateGameOnSent))
-							})
-
-							It("sends a reminder on Saturday morning", func() {
-								clock.Fire()
-								Ω(clock.Time()).Should(BeOn(time.Saturday, 6, testConfig.Offset))
-								Eventually(le).Should(HaveSubject("Reminder: GAME ON TODAY! " + gameDate))
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-								Ω(le()).Should(HaveText(ContainSubstring("Join us, we're playing today!")))
-								Ω(le()).Should(HaveHTML(ContainSubstring("<strong>Players</strong>: player <strong>(5)</strong>, Onsi and Josh <strong>(2)</strong>")))
-							})
-						})
-
-						Context("if the boss asks for a delay", func() {
-							BeforeEach(func() {
-								outbox.Clear()
-								handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/delay 1"))
-							})
-
-							It("acknowledges the request and delays sending the invite by that many hours", func() {
-								Eventually(le).ShouldNot(BeZero())
-								Ω(le()).Should(HaveSubject("Re: [game-on-approval-request] Can I call GAME ON?"))
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.BossEmail))
-								Ω(le()).Should(HaveText(ContainSubstring("I've delayed sending the game on email by 1 hours")))
-
-								outbox.Clear()
-								clock.Fire()
-								Eventually(le).Should(HaveSubject("GAME ON THIS SATURDAY! " + gameDate))
-								Ω(clock.Time()).Should(BeOn(time.Thursday, 19, testConfig.Offset)) // 1 hour later
-							})
-						})
-
-						Context("if the boss replies in the negative", func() {
-							BeforeEach(func() {
-								outbox.Clear()
-								handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/no\nWe have the numbers but the **weather** has turned :("))
-								Eventually(disco.GetSnapshot).Should(HaveState(StateNoGameSent))
-							})
-
-							It("sends the no-game email", func() {
-								Ω(le()).Should(HaveSubject("No Saturday Game This Week " + gameDate))
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-								Ω(le()).Should(HaveText(ContainSubstring("No Saturday game this week.  We'll try again next week!")))
-								Ω(le()).Should(HaveHTML(ContainSubstring("the <strong>weather</strong> has turned")))
-								Ω(disco.GetSnapshot()).Should(HaveState(StateNoGameSent))
-							})
-
-							It("resets when the clock next ticks, on Saturday at noon", func() {
-								Ω(disco.GetSnapshot()).Should(HaveState(StateNoGameSent))
-								clock.Fire()
-								Ω(clock.Time()).Should(BeOn(time.Saturday, 12, testConfig.Offset))
-								Eventually(disco.GetSnapshot).Should(HaveState(StatePending))
-							})
+							fire(StatePending)
+							Ω(clock.Time()).Should(BeOn(time.Saturday, 12, testConfig.Offset))
 						})
 					})
 
 					Context("if quorum is lost before its time", func() {
 						BeforeEach(func() {
-							bossToDisco("/set Onsi Fakhouri <onsijoe@gmail.com> 0")
-							Eventually(disco.GetSnapshot).Should(HaveCount(7))
+							setCount("Onsi Fakhouri <onsijoe@gmail.com>", 0)
+							Ω(disco.GetSnapshot()).Should(HaveCount(7))
+							outbox.Clear()
 						})
 
-						Context("and the boss doesn't reply before the timer goes off", func() {
-							BeforeEach(func() {
-								clock.Fire()
-								Eventually(disco.GetSnapshot).Should(HaveState(StateRequestedNoGameApproval))
-							})
-
-							It("asks for permission to send the no-game email", func() {
-								Ω(clock.Time()).Should(BeOn(time.Thursday, 18, testConfig.Offset))
-								Ω(le()).Should(HaveSubject("[no-game-approval-request] Can I call NO GAME?"))
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.BossEmail))
-								Ω(le()).Should(HaveText(ContainSubstring("Respond with /deny or /no **to abort this week**")))
-								Ω(le()).Should(HaveText(ContainSubstring("Ignore this e-mail to have me send the no game eventually (on %s)", clock.Time().Add(4*time.Hour).Format("Monday 1/2 3:04pm"))))
-								Ω(le()).Should(HaveHTML(""))
-							})
+						It("asks for permission to send the no-game email when the boss doesn't reply before the timer goes off", func() {
+							fire(StateRequestedNoGameApproval)
+							Ω(clock.Time()).Should(BeOn(time.Thursday, 18, testConfig.Offset))
+							Ω(le()).Should(HaveSubject("Can I call NO GAME?"))
+							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
+							Ω(le()).Should(BeSentTo(conf.BossEmail))
+							Ω(le()).Should(HaveText(ContainSubstring("on my own " + in4Hours())))
 						})
 
-						Context("and the boss approves", func() {
-							BeforeEach(func() {
-								handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/yes"))
-								Eventually(disco.GetSnapshot).Should(HaveState(StateRequestedNoGameApproval))
-							})
-
-							It("replies to the approval with an error - quorum was lost, then sends a no-game request and enters the NoGameApproval flow", func() {
-								numEmails := len(outbox.Emails())
-								errorEmail := outbox.Emails()[numEmails-2]
-								noGameApprovalEmail := outbox.Emails()[numEmails-1]
-
-								Ω(errorEmail).Should(HaveSubject(HavePrefix("Re: [game-on-approval-request]")))
-								Ω(errorEmail).Should(BeSentTo(conf.BossEmail))
-								Ω(errorEmail).Should(HaveText(ContainSubstring("Quorum was lost before this approval came in.  Starting the No-Game flow soon.")))
-
-								Ω(noGameApprovalEmail).Should(HaveSubject("[no-game-approval-request] Can I call NO GAME?"))
-								Ω(noGameApprovalEmail).Should(BeSentTo(conf.BossEmail))
-								Ω(noGameApprovalEmail).Should(HaveText(ContainSubstring("Respond with /deny or /no **to abort this week**")))
-							})
+						It("does not call game on when the boss approves; it asks about no game instead", func() {
+							Ω(ask(DashboardApprove, StateRequestedGameOnApproval, "")).Should(Succeed())
+							Ω(disco.GetSnapshot()).Should(HaveState(StateRequestedNoGameApproval))
+							Ω(outbox.Emails()).Should(HaveLen(1))
+							Ω(le()).Should(HaveSubject("Can I call NO GAME?"))
+							Ω(le()).Should(BeSentTo(conf.BossEmail))
 						})
 
-						Context("and the boss declines", func() {
-							BeforeEach(func() {
-								handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/no"))
-								Eventually(disco.GetSnapshot).Should(HaveState(StateNoGameSent))
-							})
-
-							It("sends the no-game email", func() {
-								Ω(le()).Should(HaveSubject("No Saturday Game This Week " + gameDate))
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-								Ω(le()).Should(HaveText(HavePrefix("No Saturday game this week.  We'll try again next week!")))
-								Ω(disco.GetSnapshot()).Should(HaveState(StateNoGameSent))
-							})
+						It("sends the no-game email when the boss denies", func() {
+							Ω(ask(DashboardDeny, StateRequestedGameOnApproval, "")).Should(Succeed())
+							Ω(le()).Should(HaveSubject("No Saturday Game This Week " + gameDate))
+							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+							Ω(le()).Should(HaveText(HavePrefix("No Saturday game this week.  We'll try again next week!")))
+							Ω(disco.GetSnapshot()).Should(HaveState(StateNoGameSent))
 						})
 					})
 				})
 
 				Describe("the no game flow", func() {
-					var approvalRequest mail.Email
 					BeforeEach(func() {
-						clock.Fire()
-						Eventually(disco.GetSnapshot).Should(HaveState(StateRequestedInviteApproval))
-						clock.Fire()
-						Eventually(disco.GetSnapshot).Should(HaveState(StateInviteSent))
-						bossToDisco("/set onsijoe@gmail.com 7") //almost quorum! but not quite
-						Eventually(disco.GetSnapshot).Should(HaveCount(7))
-						clock.Fire()
-						Eventually(disco.GetSnapshot).Should(HaveState(StateRequestedBadgerApproval))
-						clock.Fire()
-						Eventually(disco.GetSnapshot).Should(HaveState(StateBadgerSent))
+						startPoll()
+						setCount("onsijoe@gmail.com", 7) //almost quorum! but not quite
+						Ω(disco.GetSnapshot()).Should(HaveCount(7))
+						fire(StateRequestedBadgerApproval)
+						fire(StateBadgerSent)
 						outbox.Clear()
-						clock.Fire()
-						Eventually(disco.GetSnapshot).Should(HaveState(StateRequestedNoGameApproval))
+						fire(StateRequestedNoGameApproval)
 						approvalRequest = le()
 					})
 
 					It("asks for permission to send the no-game email", func() {
 						Ω(approvalRequest).Should(BeSentTo(conf.BossEmail))
-						Ω(approvalRequest).Should(HaveSubject("[no-game-approval-request] Can I call NO GAME?"))
-						Ω(approvalRequest).Should(HaveText(ContainSubstring("Respond with /deny or /no **to abort this week**")))
-						Ω(approvalRequest).Should(HaveHTML(""))
+						Ω(approvalRequest).Should(HaveSubject("Can I call NO GAME?"))
+						Ω(approvalRequest).Should(HaveText(ContainSubstring(bossURL())))
+						Ω(approvalRequest).Should(HaveText(ContainSubstring("Subject: No Saturday Game This Week " + gameDate)))
+						Ω(approvalRequest).Should(HaveText(ContainSubstring("on my own " + in4Hours())))
 					})
 
 					Context("if the boss doesn't respond in time", func() {
-						BeforeEach(func() {
-							clock.Fire()
-						})
-
-						It("sends the no-game e-mail", func() {
+						It("sends the no-game e-mail, with counts, and resets on Saturday", func() {
+							fire(StateNoGameSent)
 							Ω(clock.Time()).Should(BeOn(time.Friday, 10, testConfig.Offset))
-							Eventually(le).Should(HaveSubject("No Saturday Game This Week " + gameDate))
+							Ω(le()).Should(HaveSubject("No Saturday Game This Week " + gameDate))
 							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
 							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
 							Ω(le()).Should(HaveText(HavePrefix("No Saturday game this week.  We'll try again next week!")))
 							Ω(le()).Should(HaveText(ContainSubstring("onsijoe (7)")))
-							Ω(disco.GetSnapshot()).Should(HaveState(StateNoGameSent))
-						})
 
-						It("resets on Saturday", func() {
-							Eventually(disco.GetSnapshot).Should(HaveState(StateNoGameSent))
-							clock.Fire()
+							fire(StatePending)
 							Ω(clock.Time()).Should(BeOn(time.Saturday, 12, testConfig.Offset))
-							Eventually(disco.GetSnapshot).Should(HaveState(StatePending))
 						})
 					})
 
 					Context("if the boss approves", func() {
-						BeforeEach(func() {
-							handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/yes"))
-							Eventually(disco.GetSnapshot).Should(HaveState(StateNoGameSent))
-						})
-
-						It("sends the no-game e-mail", func() {
-							Eventually(le).Should(HaveSubject("No Saturday Game This Week " + gameDate))
-							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
-							Ω(le()).Should(HaveText(HavePrefix("No Saturday game this week.  We'll try again next week!")))
-						})
-					})
-
-					Context("if the boss approves with additional content", func() {
-						BeforeEach(func() {
-							handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/yes\nWe did **not** manage to get to quorum."))
-							Eventually(disco.GetSnapshot).Should(HaveState(StateNoGameSent))
-						})
-
-						It("sends the no-game e-mail", func() {
-							Eventually(le).Should(HaveSubject("No Saturday Game This Week " + gameDate))
-							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
+						It("sends the no-game e-mail, with the boss' message on top", func() {
+							Ω(ask(DashboardApprove, StateRequestedNoGameApproval, "We did **not** manage to get to quorum.")).Should(Succeed())
+							Ω(disco.GetSnapshot()).Should(HaveState(StateNoGameSent))
+							Ω(le()).Should(HaveSubject("No Saturday Game This Week " + gameDate))
 							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
 							Ω(le()).Should(HaveText(HavePrefix("We did not manage to get to quorum.\n\nNo Saturday game this week.  We'll try again next week!")))
 							Ω(le()).Should(HaveHTML(ContainSubstring("We did <strong>not</strong> manage to get to quorum.")))
 						})
 					})
 
-					Context("if the boss disapproves", func() {
-						BeforeEach(func() {
-							handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/no"))
-							Eventually(disco.GetSnapshot).Should(HaveState(StateAbort))
-						})
-
-						It("tells the boss it's aborting and aborts", func() {
-							Eventually(le).Should(HaveSubject("Re: [no-game-approval-request] Can I call NO GAME?"))
-							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-							Ω(le()).Should(BeSentTo(conf.BossEmail))
-							Ω(le()).Should(HaveText(ContainSubstring("Alright.  I'm aborting.  You're on the hook for keeping eyes on things.")))
+					Context("if the boss denies", func() {
+						It("pauses, sending nothing", func() {
+							outbox.Clear()
+							Ω(ask(DashboardDeny, StateRequestedNoGameApproval, "")).Should(Succeed())
+							Ω(disco.GetSnapshot()).Should(HaveState(StateAbort))
+							Ω(outbox.Emails()).Should(BeEmpty())
 						})
 					})
 
 					Context("if the boss asks for a delay", func() {
-						BeforeEach(func() {
+						It("delays sending the no-game email by that many hours", func() {
 							outbox.Clear()
-							handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, "/delay 1"))
-						})
-
-						It("acknowledges the request and delays sending the invite by that many hours", func() {
-							Eventually(le).ShouldNot(BeZero())
-							Eventually(le).Should(HaveSubject("Re: [no-game-approval-request] Can I call NO GAME?"))
-							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-							Ω(le()).Should(BeSentTo(conf.BossEmail))
-							Ω(le()).Should(HaveText(ContainSubstring("I've delayed sending the no game email by 1 hours")))
-
-							outbox.Clear()
-							clock.Fire()
-							Eventually(le).Should(HaveSubject("No Saturday Game This Week " + gameDate))
+							Ω(dash(DashboardCommand{CommandType: DashboardDelay, State: StateRequestedNoGameApproval, Hours: 1})).Should(Succeed())
+							fire(StateNoGameSent)
 							Ω(clock.Time()).Should(BeOn(time.Friday, 11, testConfig.Offset)) // 1 hour later
+							Ω(le()).Should(HaveSubject("No Saturday Game This Week " + gameDate))
 						})
 					})
 
 					Context("quorum is attained before no-game is resolved", func() {
 						BeforeEach(func() {
-							bossToDisco("/set player@example.com 1")
-							Eventually(disco.GetSnapshot).Should(HaveCount(8)) // quorum!
+							setCount(playerEmail, 1)
+							Ω(disco.GetSnapshot()).Should(HaveCount(8)) // quorum!
+							outbox.Clear()
 						})
 
-						Context("if the boss doesn't respond in time", func() {
-							It("sends the game-on approval request", func() {
-								clock.Fire()
-								Ω(clock.Time()).Should(BeOn(time.Friday, 10, testConfig.Offset))
-								Eventually(le).Should(HaveSubject("[game-on-approval-request] Can I call GAME ON?"))
-								Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-								Ω(le()).Should(BeSentTo(conf.BossEmail))
-								Ω(le()).Should(HaveText(ContainSubstring("Respond with /approve")))
-								Ω(le()).Should(HaveText(ContainSubstring("--- Game On Email ---\nSubject: GAME ON THIS SATURDAY! " + gameDate)))
+						It("sends the game-on approval request if the boss doesn't respond in time", func() {
+							fire(StateRequestedGameOnApproval)
+							Ω(clock.Time()).Should(BeOn(time.Friday, 10, testConfig.Offset))
+							Ω(le()).Should(HaveSubject("Can I call GAME ON?"))
+							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
+							Ω(le()).Should(BeSentTo(conf.BossEmail))
+							Ω(le()).Should(HaveText(ContainSubstring("Subject: GAME ON THIS SATURDAY! " + gameDate)))
+						})
+
+						for _, command := range []DashboardCommandType{DashboardApprove, DashboardDeny} {
+							command := command
+							It("sends the game-on approval request instead when the boss answers with "+string(command), func() {
+								Ω(ask(command, StateRequestedNoGameApproval, "")).Should(Succeed())
 								Ω(disco.GetSnapshot()).Should(HaveState(StateRequestedGameOnApproval))
-							})
-						})
-
-						for _, response := range []string{"/yes", "/no"} {
-							response := response
-							Context("if the boss responds with "+response, func() {
-								BeforeEach(func() {
-									handleIncomingEmail(approvalRequest.ReplyWithoutQuote(conf.BossEmail, response))
-									Eventually(disco.GetSnapshot).Should(HaveState(StateRequestedGameOnApproval))
-								})
-
-								It("replies to the approval with an error - quorum was gained, then sends a game-on request and enters the NoGameApproval flow", func() {
-									numEmails := len(outbox.Emails())
-									errorEmail := outbox.Emails()[numEmails-2]
-									gameOnApprovalRequest := outbox.Emails()[numEmails-1]
-
-									Ω(errorEmail).Should(HaveSubject(HavePrefix("Re: [no-game-approval-request]")))
-									Ω(errorEmail).Should(BeSentTo(conf.BossEmail))
-									Ω(errorEmail).Should(HaveText(ContainSubstring("Quorum was gained before this came in.  Starting the Game-On flow soon.")))
-
-									Ω(gameOnApprovalRequest).Should(HaveSubject("[game-on-approval-request] Can I call GAME ON?"))
-									Ω(gameOnApprovalRequest).Should(BeSentTo(conf.BossEmail))
-								})
+								Ω(outbox.Emails()).Should(HaveLen(1))
+								Ω(le()).Should(HaveSubject("Can I call GAME ON?"))
+								Ω(le()).Should(BeSentTo(conf.BossEmail))
 							})
 						}
 					})
 				})
+			})
 
-				Describe("spot-checking retry logic", func() {
-					Context("when an email for a scheduled event is supposed to be sent, but it fails to send", func() {
-						BeforeEach(func() {
-							outbox.SetError(fmt.Errorf("boom"))
-							clock.Fire()
-							Eventually(le).Should(HaveSubject("Help!"))
-							Ω(clock.Time()).Should(BeOn(time.Tuesday, 6, testConfig.Offset))
-						})
+			Describe("what the boss sees", func() {
+				bossJSON := func() map[string]any {
+					GinkgoHelper()
+					var out map[string]any
+					Ω(json.Unmarshal([]byte(disco.TemplateData().JSONForBoss()), &out)).Should(Succeed())
+					return out
+				}
 
-						It("sends an error email", func() {
-							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
-							Ω(le()).Should(BeSentTo(conf.BossEmail))
-							Ω(le()).Should(HaveText(ContainSubstring("boom")))
-							Ω(le()).Should(HaveText(ContainSubstring("[invite-approval-request]"))) // the email we were trying to send is sent
-							Ω(disco.GetSnapshot()).Should(HaveState(StatePending))
-						})
+				It("describes a week with no poll, with previews that carry no counts", func() {
+					fire(StatePlanSent)
+					data := bossJSON()
+					Ω(data).Should(HaveKeyWithValue("state", "plan_sent"))
+					Ω(data).Should(HaveKeyWithValue("poll", false))
+					Ω(data).Should(HaveKeyWithValue("ask", ""))
+					Ω(data).Should(HaveKeyWithValue("bossUrl", bossURL()))
+					Ω(data).Should(HaveKeyWithValue("gameDate", gameDate))
+					Ω(data).Should(HaveKeyWithValue("whatsNext", ContainSubstring("Game on goes to the list "+fridayCall().Format("Monday 1/2 3:04pm"))))
+					Ω(data).Should(HaveKeyWithValue("allowed", And(
+						HaveKeyWithValue("runPoll", true),
+						HaveKeyWithValue("approve", false),
+						HaveKeyWithValue("gameOn", true),
+						HaveKeyWithValue("setCount", false),
+					)))
+					Ω(data).Should(HaveKeyWithValue("recommendation", HaveKeyWithValue("text", "Looks fine, no poll needed")))
+					Ω(data).Should(HaveKeyWithValue("forecast", HaveKeyWithValue("temperature", BeNumerically("==", 72))))
 
-						It("retries in five minutes", func() {
-							outbox.SetError(nil)
-							clock.Fire()
-							Ω(clock.Time()).Should(BeOn(time.Tuesday, 6, 5+testConfig.Offset))
-							Eventually(disco.GetSnapshot()).Should(HaveState(StateRequestedInviteApproval))
-							Eventually(le).Should(HaveSubject("[invite-approval-request] Can I send this week's invite?"))
+					previews := data["previews"].(map[string]any)
+					Ω(previews).Should(HaveKey("invitation"))
+					Ω(previews).Should(HaveKey("gameOn"))
+					Ω(previews).Should(HaveKey("noGame"))
+					Ω(previews).ShouldNot(HaveKey("badger"))
+					Ω(previews["invitation"]).Should(HaveKeyWithValue("subject", "Saturday Bible Park Frisbee "+gameDate))
+					Ω(previews["gameOn"]).Should(HaveKeyWithValue("subject", "GAME ON THIS SATURDAY! "+gameDate))
+					Ω(previews["gameOn"]).Should(HaveKeyWithValue("html", And(ContainSubstring("<strong>GAME ON</strong>"), Not(ContainSubstring("Players")), Not(ContainSubstring("We have quorum")))))
+					Ω(previews["noGame"]).Should(HaveKeyWithValue("html", And(ContainSubstring("No Saturday game this week."), Not(ContainSubstring("signed up")))))
+				})
 
-						})
-					})
+				It("describes a poll week at a badger ask, with previews that carry counts and each player's emails", func() {
+					startPoll()
+					interpreter.SetCommand(Command{CommandType: CommandPlayerSetCount, Count: 7})
+					handleIncomingEmail(mail.E().WithFrom(playerEmail).WithTo(conf.SaturdayDiscoList).WithSubject("hey").WithBody("in +6"))
+					Eventually(disco.GetSnapshot).Should(HaveCount(7))
+					fire(StateRequestedBadgerApproval)
+					data := bossJSON()
+					Ω(data).Should(HaveKeyWithValue("state", "requested_badger_approval"))
+					Ω(data).Should(HaveKeyWithValue("poll", true))
+					Ω(data).Should(HaveKeyWithValue("ask", "badger"))
+					Ω(data).Should(HaveKeyWithValue("total", BeNumerically("==", 7)))
+					Ω(data).Should(HaveKeyWithValue("hasQuorum", false))
+					Ω(data).Should(HaveKeyWithValue("whatsNext", ContainSubstring("Waiting on you: badger the list?")))
+					Ω(data).Should(HaveKeyWithValue("allowed", And(
+						HaveKeyWithValue("runPoll", false),
+						HaveKeyWithValue("approve", true),
+						HaveKeyWithValue("deny", true),
+						HaveKeyWithValue("delay", true),
+						HaveKeyWithValue("setCount", true),
+					)))
+					Ω(data).Should(HaveKeyWithValue("participants", ConsistOf(And(
+						HaveKeyWithValue("address", "player@example.com"),
+						HaveKeyWithValue("count", BeNumerically("==", 7)),
+						HaveKeyWithValue("emails", ConsistOf(HaveKeyWithValue("text", ContainSubstring("in +6")))),
+					))))
+
+					previews := data["previews"].(map[string]any)
+					Ω(previews).ShouldNot(HaveKey("invitation"))
+					Ω(previews["badger"]).Should(HaveKeyWithValue("subject", "Last Call! "+gameDate))
+					Ω(previews["badger"]).Should(HaveKeyWithValue("html", ContainSubstring("player <strong>(7)</strong>")))
+					Ω(previews["noGame"]).Should(HaveKeyWithValue("html", ContainSubstring("signed up so far: player <strong>(7)</strong>")))
+					Ω(previews["gameOn"]).Should(HaveKeyWithValue("html", ContainSubstring("We have quorum!")))
 				})
 			})
 		})
 	}
 })
+
+// resettingInterpreter resets the week while it is interpreting a player's email
+type resettingInterpreter struct {
+	disco *SaturdayDisco
+}
+
+func (r *resettingInterpreter) InterpretEmail(email mail.Email, count int) (Command, error) {
+	err := r.disco.HandleDashboardCommand(DashboardCommand{CommandType: DashboardReset})
+	return Command{CommandType: CommandPlayerSetCount, Email: email, EmailAddress: email.From, Count: 2}, err
+}

@@ -37,10 +37,6 @@
                     {{end}}
                 </div>
                 {{if not .Saturday.GameOff}}
-                <div class="count">
-                    <div class="number">{{.Saturday.Participants.Count}}</div>
-                    <div class="text">Player{{if not (eq .Saturday.Participants.Count 1)}}s{{end}}</div>
-                </div>
                 {{if not .Saturday.Forecast.IsZero}}
                 <div class="short-forecast">
                     <div class="emoji">{{.Saturday.Forecast.ShortForecastEmoji}}</div>
@@ -83,10 +79,6 @@
                     {{end}}
                 </div>
                 {{if not .Lunchtime.GameOnGame.IsZero}}
-                <div class="count">
-                    <div class="number">{{.Lunchtime.GameOnGame.Count}}</div>
-                    <div class="text">Player{{if not (eq .Lunchtime.GameOnGame.Count 1)}}s{{end}}</div>
-                </div>
                 {{if not .Lunchtime.GameOnGame.Forecast.IsZero}}
                 <div class="short-forecast">
                     <div class="emoji">{{.Lunchtime.GameOnGame.Forecast.ShortForecastEmoji}}</div>

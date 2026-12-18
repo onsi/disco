@@ -38,7 +38,9 @@ func main() {
 
 		// some fake data just so we can better inspect the web page
 		blob, _ := json.Marshal(saturdaydisco.SaturdayDiscoSnapshot{
-			State: saturdaydisco.StateGameOnSent,
+			State:    saturdaydisco.StateRequestedGameOnApproval,
+			BossGUID: "saturday-boss",
+			Poll:     true,
 			Participants: saturdaydisco.Participants{
 				{Address: "Onsi Fakhouri <onsijoe@gmail.com>", Count: 1},
 				{Address: "Jane Player <jane@example.com>", Count: 2},
@@ -47,8 +49,8 @@ func main() {
 				{Address: "Team Player <team@example.com>", Count: 3},
 				{Address: "sally@example.com", Count: 1},
 			},
-			NextEvent: time.Now().Add(24 * time.Hour * 10),
-			T:         clock.NextSaturdayAt10(time.Now()),
+			NextEvent: time.Now().Add(saturdaydisco.ApprovalTime),
+			T:         clock.NextSaturdayAt10Or1030(time.Now()),
 		})
 		db.PutObject(saturdaydisco.KEY, blob)
 

@@ -14,6 +14,8 @@ Something went wrong.  Please take a look!
 I'm up and running now:
 {{.Message}}
 
+Dashboard: {{template "dashboard_link" .}}
+
 {{template "boss_status" .}}
 
 {{template "signature" .}}{{end}}
