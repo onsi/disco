@@ -52,10 +52,8 @@ const (
 	//invitation
 	StateInviteSent SaturdayDiscoState = `invite_sent`
 
-	//badger
-	StateRequestedBadgerApproval SaturdayDiscoState = `requested_badger_approval`
-	StateBadgerSent              SaturdayDiscoState = `badger_sent`
-	StateBadgerNotSent           SaturdayDiscoState = `badger_not_sent`
+	//waiting for Friday's quorum check
+	StateAwaitingCall SaturdayDiscoState = `awaiting_call`
 
 	//gameon/nogame
 	StateRequestedGameOnApproval SaturdayDiscoState = `requested_game_on_approval`
@@ -71,6 +69,9 @@ const (
 const (
 	legacyStateRequestedInviteApproval SaturdayDiscoState = `requested_invite_approval`
 	legacyStateNoInviteSent            SaturdayDiscoState = `no_invite_sent`
+	legacyStateRequestedBadgerApproval SaturdayDiscoState = `requested_badger_approval`
+	legacyStateBadgerSent              SaturdayDiscoState = `badger_sent`
+	legacyStateBadgerNotSent           SaturdayDiscoState = `badger_not_sent`
 )
 
 type CommandType string
@@ -110,6 +111,7 @@ type SaturdayDiscoSnapshot struct {
 	ProcessedEmailIDs ProcessedEmailIDs  `json:"processed_email_ids"`
 	BossGUID          string             `json:"boss_guid"`
 	Poll              bool               `json:"poll"`
+	LastBadgerAt      time.Time          `json:"last_badger_at"`
 }
 
 func (s SaturdayDiscoSnapshot) dup() SaturdayDiscoSnapshot {
@@ -120,6 +122,7 @@ func (s SaturdayDiscoSnapshot) dup() SaturdayDiscoSnapshot {
 		T:            s.T,
 		BossGUID:     s.BossGUID,
 		Poll:         s.Poll,
+		LastBadgerAt: s.LastBadgerAt,
 
 		ProcessedEmailIDs: append(ProcessedEmailIDs{}, s.ProcessedEmailIDs...),
 	}
@@ -272,6 +275,8 @@ func (s *SaturdayDisco) resume(snapshot SaturdayDiscoSnapshot) {
 		s.transitionTo(StatePending)
 	case legacyStateNoInviteSent:
 		s.transitionTo(StateNoGameSent)
+	case legacyStateRequestedBadgerApproval, legacyStateBadgerSent, legacyStateBadgerNotSent:
+		s.transitionTo(StateAwaitingCall)
 	default:
 		s.alarmClock.SetAlarm(s.NextEvent)
 	}
@@ -430,15 +435,19 @@ func (s *SaturdayDisco) thursdayCall() time.Time {
 	return s.T.Add(-2*day + 4*time.Hour) //Thursday, 2pm
 }
 
+func (s *SaturdayDisco) fridayCall() time.Time {
+	return s.T.Add(-day - 4*time.Hour) //Friday, 6am
+}
+
 func (s *SaturdayDisco) transitionTo(state SaturdayDiscoState) {
 	switch state {
 	case StatePending:
 		s.NextEvent = s.T.Add(-4*day - 4*time.Hour) //Tuesday, 6am
 	case StateInviteSent:
 		s.NextEvent = s.thursdayCall()
-	case StatePlanSent, StateBadgerSent, StateBadgerNotSent:
-		s.NextEvent = s.T.Add(-day - 4*time.Hour) //Friday, 6am
-	case StateRequestedBadgerApproval, StateRequestedGameOnApproval, StateRequestedNoGameApproval:
+	case StatePlanSent, StateAwaitingCall:
+		s.NextEvent = s.fridayCall()
+	case StateRequestedGameOnApproval, StateRequestedNoGameApproval:
 		s.NextEvent = s.alarmClock.Time().Add(ApprovalTime) //you get 4 hours to reply, Boss
 	case StateGameOnSent:
 		s.NextEvent = s.T.Add(-4 * time.Hour) //Saturday, 6am
@@ -463,23 +472,14 @@ func (s *SaturdayDisco) performNextEvent() {
 			StateGameOnSent, s.retryNextEventErrorHandler)
 	case StateInviteSent:
 		if s.hasQuorum() {
-			s.logi(1, "{{coral}}we have quorum!  asking for permission to send game-on{{/}}")
-			s.askBossForGameOn(data, s.retryNextEventErrorHandler)
+			s.logi(1, "{{green}}we have quorum, waiting for the Friday call{{/}}")
+			s.transitionTo(StateAwaitingCall)
 		} else {
-			s.logi(1, "{{coral}}sending badger approval request to boss{{/}}")
-			s.sendEmail(s.emailForBoss("request_badger_approval", data.WithNextEvent(s.alarmClock.Time().Add(ApprovalTime))),
-				StateRequestedBadgerApproval, s.retryNextEventErrorHandler)
+			s.logi(1, "{{coral}}we're short, nudging the boss about a badger{{/}}")
+			s.sendEmail(s.emailForBoss("badger_nudge", data.WithNextEvent(s.fridayCall())),
+				StateAwaitingCall, s.retryNextEventErrorHandler)
 		}
-	case StateRequestedBadgerApproval:
-		if s.hasQuorum() {
-			s.logi(1, "{{coral}}we have quorum!  asking for permission to send game-on{{/}}")
-			s.askBossForGameOn(data, s.retryNextEventErrorHandler)
-		} else {
-			s.logi(1, "{{green}}time's up, sending badger e-mail{{/}}")
-			s.sendEmail(s.emailForList("badger", data),
-				StateBadgerSent, s.retryNextEventErrorHandler)
-		}
-	case StateBadgerSent, StateBadgerNotSent:
+	case StateAwaitingCall:
 		if s.hasQuorum() {
 			s.logi(1, "{{coral}}we have quorum!  asking for permission to send game-on{{/}}")
 			s.askBossForGameOn(data, s.retryNextEventErrorHandler)
@@ -580,12 +580,13 @@ func (s *SaturdayDisco) sendEmail(email mail.Email, successState SaturdayDiscoSt
 	return nil
 }
 
-func (s *SaturdayDisco) sendEmailWithNoTransition(email mail.Email) {
+func (s *SaturdayDisco) sendEmailWithNoTransition(email mail.Email) error {
 	err := s.outbox.SendEmail(email)
 	if err != nil {
 		s.logi(1, "{{red}}failed to send e-mail: %s{{/}}", err.Error())
 		s.logi(2, "email: %s", email)
 	}
+	return err
 }
 
 func (s *SaturdayDisco) reset() {
@@ -597,5 +598,6 @@ func (s *SaturdayDisco) reset() {
 	s.ProcessedEmailIDs = ProcessedEmailIDs{}
 	s.BossGUID = uuid.New().String()
 	s.Poll = false
+	s.LastBadgerAt = time.Time{}
 	s.transitionTo(StatePending)
 }

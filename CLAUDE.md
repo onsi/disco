@@ -123,4 +123,4 @@ restarting the machine (and emailing the boss) on its own.
 The deploy restarts the one machine: the discos reload from S3 and the boss gets startup emails.
 Fly health-checks `GET /healthz`, which deliberately touches nothing; never point a check at `/`, which
 renders through both discos and calls the weather API. Avoid deploying in the windows where an alarm is about to fire (Saturday Disco: Tuesday 6am
-for the boss's plan email, Thursday 2pm in a poll week, Friday 6am and Saturday 6am for the list).
+for the boss's plan email, Thursday 2pm in a poll week for the boss's badger nudge, Friday 6am and Saturday 6am for the list).

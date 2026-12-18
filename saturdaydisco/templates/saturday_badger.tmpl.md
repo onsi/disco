@@ -14,17 +14,17 @@ If we missed your reply, please let us know ASAP!
 
 {{template "signature" .}}{{end}}
 
-/* Request Badger Approval */
+/* Badger Nudge */
 
-{{define "request_badger_approval_subject"}}Can I badger folks?{{end}}
+{{define "badger_nudge_subject"}}{{.Participants.Count}} of {{.Quorum}} so far: send a badger?{{end}}
 
-{{define "request_badger_approval_body"}}Hey boss,
+{{define "badger_nudge_body"}}Hey boss,
 
-Can I badger folks?
+We have {{.Participants.Count}} of the {{.Quorum}} we need.  Want me to badger the list?
 
-Approve, deny or delay on the dashboard: {{template "dashboard_link" .}}
+Send a badger from the dashboard: {{template "dashboard_link" .}}
 
-Ignore this e-mail and I'll send the badger on my own {{.NextEvent}}.
+I'll check for quorum again {{.NextEvent}} and ask you to call game on or no game.
 
 {{template "signature" .}}
 
@@ -32,7 +32,7 @@ Here's our status:
 
 {{template "boss_status" .}}
 
-Here's what I'm thinking:
+Here's what the badger would say:
 
 ---
 

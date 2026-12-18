@@ -44,16 +44,13 @@ var _ = Describe("TemplateData for the boss", func() {
 		Entry("pending", StatePending, false,
 			"The plan comes to you Thursday 12/17 6:00pm.  With no poll, game on goes to the list Friday 12/18 6:00am"),
 		Entry("plan sent", StatePlanSent, false, "Game on goes to the list Thursday 12/17 6:00pm"),
-		Entry("invite sent", StateInviteSent, true, "The poll is running.  I'll check for quorum Thursday 12/17 6:00pm"),
-		Entry("badger ask", StateRequestedBadgerApproval, true,
-			"Waiting on you: badger the list?  It sends on its own Thursday 12/17 6:00pm"),
+		Entry("invite sent", StateInviteSent, true,
+			"The poll is running.  I'll check for quorum Thursday 12/17 6:00pm, and only nudge you about a badger if we're short"),
 		Entry("game on ask", StateRequestedGameOnApproval, true,
 			"Waiting on you: call game on?  It sends on its own Thursday 12/17 6:00pm"),
 		Entry("no game ask", StateRequestedNoGameApproval, true,
 			"Waiting on you: call no game?  It sends on its own Thursday 12/17 6:00pm"),
-		Entry("badger sent", StateBadgerSent, true,
-			"I'll check for quorum Thursday 12/17 6:00pm, then ask you to call game on or no game"),
-		Entry("badger not sent", StateBadgerNotSent, true,
+		Entry("awaiting call", StateAwaitingCall, true,
 			"I'll check for quorum Thursday 12/17 6:00pm, then ask you to call game on or no game"),
 		Entry("game on sent in a week with no poll", StateGameOnSent, false,
 			"Game on is out.  The reminder goes to the list Thursday 12/17 6:00pm"),
@@ -66,23 +63,30 @@ var _ = Describe("TemplateData for the boss", func() {
 		Entry("invalid", StateInvalid, false, "Starting up"),
 	)
 
+	It("says when the last badger went out, or nothing if none has", func() {
+		d := data(StateAwaitingCall, true)
+		Ω(d.LastBadger()).Should(BeEmpty())
+		d.LastBadgerAt = time.Date(2026, time.December, 17, 15, 4, 0, 0, clockpkg.Timezone)
+		Ω(d.LastBadger()).Should(Equal("Thursday 12/17 3:04pm"))
+	})
+
 	DescribeTable("allowed actions",
 		func(state SaturdayDiscoState, poll bool, expected Allowed) {
 			Ω(data(state, poll).Allowed()).Should(Equal(expected))
 		},
 		Entry("pending", StatePending, false, Allowed{RunPoll: true, GameOn: true, NoGame: true, Pause: true, Reset: true}),
 		Entry("plan sent", StatePlanSent, false, Allowed{RunPoll: true, GameOn: true, NoGame: true, Pause: true, Reset: true}),
-		Entry("invite sent", StateInviteSent, true, Allowed{GameOn: true, NoGame: true, Pause: true, Reset: true, SetCount: true}),
-		Entry("badger ask", StateRequestedBadgerApproval, true,
-			Allowed{Approve: true, Deny: true, Delay: true, GameOn: true, NoGame: true, Pause: true, Reset: true, SetCount: true}),
+		Entry("invite sent", StateInviteSent, true, Allowed{GameOn: true, NoGame: true, Pause: true, Reset: true, SetCount: true, Badger: true}),
 		Entry("game on ask", StateRequestedGameOnApproval, true,
-			Allowed{Approve: true, Deny: true, Delay: true, GameOn: true, NoGame: true, Pause: true, Reset: true, SetCount: true}),
+			Allowed{Approve: true, Deny: true, Delay: true, GameOn: true, NoGame: true, Pause: true, Reset: true, SetCount: true, Badger: true}),
 		Entry("no game ask", StateRequestedNoGameApproval, true,
-			Allowed{Approve: true, Deny: true, Delay: true, GameOn: true, NoGame: true, Pause: true, Reset: true, SetCount: true}),
-		Entry("badger sent", StateBadgerSent, true, Allowed{GameOn: true, NoGame: true, Pause: true, Reset: true, SetCount: true}),
+			Allowed{Approve: true, Deny: true, Delay: true, GameOn: true, NoGame: true, Pause: true, Reset: true, SetCount: true, Badger: true}),
+		Entry("awaiting call", StateAwaitingCall, true, Allowed{GameOn: true, NoGame: true, Pause: true, Reset: true, SetCount: true, Badger: true}),
 		Entry("game on sent with no poll", StateGameOnSent, false, Allowed{GameOn: true, NoGame: true, Pause: true, Reset: true}),
 		Entry("game on sent in a poll week", StateGameOnSent, true, Allowed{GameOn: true, NoGame: true, Pause: true, Reset: true, SetCount: true}),
-		Entry("paused in a poll week", StateAbort, true, Allowed{GameOn: true, NoGame: true, Reset: true, SetCount: true}),
+		Entry("reminder sent in a poll week", StateReminderSent, true, Allowed{GameOn: true, NoGame: true, Pause: true, Reset: true, SetCount: true}),
+		Entry("no game sent in a poll week", StateNoGameSent, true, Allowed{GameOn: true, NoGame: true, Pause: true, Reset: true, SetCount: true}),
+		Entry("paused in a poll week", StateAbort, true, Allowed{GameOn: true, NoGame: true, Reset: true, SetCount: true, Badger: true}),
 		Entry("paused with no poll", StateAbort, false, Allowed{GameOn: true, NoGame: true, Reset: true}),
 	)
 })

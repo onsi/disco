@@ -75,23 +75,21 @@ var _ = Describe("The Saturday dashboard", func() {
 		return `[data-test="player"][data-address="` + address + `"]`
 	}
 
-	toBadgerAsk := func() {
+	toAwaitingCall := func() {
 		startPoll()
 		setCount(playerEmail, 7)
-		fire(StateRequestedBadgerApproval)
+		fire(StateAwaitingCall)
 	}
 
 	toGameOnAsk := func() {
 		startPoll()
 		setCount(playerEmail, 8)
+		fire(StateAwaitingCall)
 		fire(StateRequestedGameOnApproval)
 	}
 
 	toNoGameAsk := func() {
-		startPoll()
-		setCount(playerEmail, 7)
-		fire(StateRequestedBadgerApproval)
-		fire(StateBadgerSent)
+		toAwaitingCall()
 		fire(StateRequestedNoGameApproval)
 	}
 
@@ -190,6 +188,7 @@ var _ = Describe("The Saturday dashboard", func() {
 			openDashboard("#run-poll-section")
 			Eventually("#whats-next").Should(b.HaveInnerText(ContainSubstring("Game on goes to the list")))
 			Eventually("#players-section").ShouldNot(b.Exist())
+			Eventually("#badger-section").ShouldNot(b.Exist())
 			Eventually("#ask").ShouldNot(b.Exist())
 			Eventually("#delay-hours").ShouldNot(b.Exist())
 		})
@@ -356,7 +355,6 @@ var _ = Describe("The Saturday dashboard", func() {
 			BeforeEach(func() {
 				startPoll()
 				playerReplies("in +6", 7)
-				fire(StateRequestedBadgerApproval)
 				outbox.Clear()
 			})
 
@@ -433,12 +431,6 @@ var _ = Describe("The Saturday dashboard", func() {
 		}
 
 		asks := []ask{
-			{
-				name: "badger", enter: func() { toBadgerAsk() },
-				whatsNext: "Waiting on you: badger the list?", previewKey: "badger", previewText: "Subject: Last Call! " + gameDate,
-				approveState: StateBadgerSent, approveSubject: "Last Call! " + gameDate, approveAfter: "I'll check for quorum",
-				denyState: StateBadgerNotSent, denySubject: "", denyAfter: "I'll check for quorum",
-			},
 			{
 				name: "game on", enter: func() { toGameOnAsk() },
 				whatsNext: "Waiting on you: call game on?", previewKey: "gameOn", previewText: "Subject: GAME ON THIS SATURDAY! " + gameDate,
@@ -524,6 +516,78 @@ var _ = Describe("The Saturday dashboard", func() {
 				})
 			})
 		}
+
+		Describe("the badger", func() {
+			BeforeEach(func() {
+				toAwaitingCall()
+				outbox.Clear()
+			})
+
+			It("explains the wait for the Friday call, with no ask and a card offering a badger", func() {
+				openDashboard("#badger-section")
+				Eventually("#whats-next").Should(b.HaveInnerText(ContainSubstring("then ask you to call game on or no game")))
+				Eventually("#ask").ShouldNot(b.Exist())
+				Eventually("#last-badger").ShouldNot(b.Exist())
+				Eventually("#send-badger").Should(b.HaveProperty("disabled", false))
+			})
+
+			It("sends the badger to the list with the message on top, shows when it went, and clears the box", func() {
+				openDashboard("#badger-section")
+
+				b.Click("#toggle-preview-badger")
+				Eventually("#preview-badger").Should(b.HaveInnerText(ContainSubstring("Subject: Last Call! " + gameDate)))
+
+				b.SetValue("#badger-message", "We need **you**")
+				b.Click("#send-badger")
+
+				sent := clock.Time().In(clockpkg.Timezone).Format("Monday 1/2 3:04pm")
+				Eventually("#last-badger").Should(b.HaveInnerText("Last sent " + sent))
+				Eventually("#badger-message").Should(b.HaveValue(""))
+				Eventually("#send-badger").Should(b.HaveProperty("disabled", false))
+				Ω(outbox.Emails()).Should(HaveLen(1))
+				Ω(le()).Should(HaveSubject("Last Call! " + gameDate))
+				Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+				Ω(le()).Should(HaveHTML(ContainSubstring("We need <strong>you</strong>")))
+				Ω(disco.GetSnapshot()).Should(HaveState(StateAwaitingCall))
+			})
+
+			It("can be sent again, moving the time it shows", func() {
+				openDashboard("#badger-section")
+				b.Click("#send-badger")
+				Eventually("#last-badger").Should(b.HaveInnerText(ContainSubstring("Last sent ")))
+
+				clock.SetTime(clock.Time().Add(time.Hour))
+				b.Click("#send-badger")
+				later := clock.Time().In(clockpkg.Timezone).Format("Monday 1/2 3:04pm")
+				Eventually("#last-badger").Should(b.HaveInnerText("Last sent " + later))
+				Ω(outbox.Emails()).Should(HaveLen(2))
+			})
+
+			It("shows an error and keeps the message when the send fails", func() {
+				openDashboard("#badger-section")
+				outbox.SetError(errors.New("smtp is down"))
+
+				b.SetValue("#badger-message", "We need you")
+				b.Click("#send-badger")
+
+				Eventually("#error-text").Should(b.HaveInnerText(ContainSubstring("smtp is down")))
+				Eventually("#send-badger").Should(b.HaveProperty("disabled", false))
+				Eventually("#badger-message").Should(b.HaveValue("We need you"))
+				Eventually("#last-badger").ShouldNot(b.Exist())
+				Ω(disco.GetSnapshot().LastBadgerAt).Should(BeZero())
+			})
+
+			It("is still on offer at an ask, and goes away once the call goes out", func() {
+				fire(StateRequestedNoGameApproval)
+				openDashboard("#ask")
+				Eventually("#badger-section").Should(b.Exist())
+
+				b.Click("#no-game")
+				Eventually("#whats-next").Should(b.HaveInnerText(ContainSubstring("No game is out")))
+				Eventually("#badger-section").ShouldNot(b.Exist())
+				Eventually("#players-section").Should(b.Exist())
+			})
+		})
 
 		Describe("when the page is out of date", func() {
 			It("shows the out-of-date banner, sends nothing and leaves the page as it was", func() {

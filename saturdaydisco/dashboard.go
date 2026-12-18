@@ -23,6 +23,7 @@ const (
 	DashboardPause    DashboardCommandType = "pause"
 	DashboardReset    DashboardCommandType = "reset"
 	DashboardSetCount DashboardCommandType = "set_count"
+	DashboardBadger   DashboardCommandType = "badger"
 )
 
 type DashboardCommand struct {
@@ -57,7 +58,15 @@ func (s *SaturdayDisco) HandleDashboardCommand(command DashboardCommand) error {
 }
 
 func isAsk(state SaturdayDiscoState) bool {
-	return state == StateRequestedBadgerApproval || state == StateRequestedGameOnApproval || state == StateRequestedNoGameApproval
+	return state == StateRequestedGameOnApproval || state == StateRequestedNoGameApproval
+}
+
+func (s SaturdayDiscoSnapshot) badgerAllowed() bool {
+	switch s.State {
+	case StateGameOnSent, StateReminderSent, StateNoGameSent:
+		return false
+	}
+	return s.Poll
 }
 
 func (s *SaturdayDisco) handleDashboardCommand(command DashboardCommand) error {
@@ -87,6 +96,19 @@ func (s *SaturdayDisco) handleDashboardCommand(command DashboardCommand) error {
 	case DashboardNoGame:
 		s.logi(1, "{{red}}boss has asked me to send no-game{{/}}")
 		return s.sendEmail(s.emailForList("no_game", s.emailData().WithMessage("%s", message)), StateNoGameSent, nil)
+	case DashboardBadger:
+		if !s.Poll {
+			return errors.New("there is no poll this week, so there is no one to badger")
+		}
+		if !s.badgerAllowed() {
+			return fmt.Errorf("it's too late to badger the list (state: %s)", s.State)
+		}
+		s.logi(1, "{{green}}boss has asked me to send a badger{{/}}")
+		if err := s.sendEmailWithNoTransition(s.emailForList("badger", s.emailData().WithMessage("%s", message))); err != nil {
+			return err
+		}
+		s.LastBadgerAt = s.alarmClock.Time()
+		return nil
 	case DashboardPause:
 		if s.State == StateAbort {
 			return errors.New("Disco is already paused")
@@ -134,7 +156,7 @@ func (s *SaturdayDisco) runPoll(message string) error {
 	}
 	state := StateInviteSent
 	if !s.alarmClock.Time().Before(s.thursdayCall()) {
-		state = StateBadgerNotSent
+		state = StateAwaitingCall
 	}
 	s.logi(1, "{{green}}boss is running a poll, sending invitation e-mail{{/}}")
 	err := s.sendEmail(s.emailForList("invitation", s.emailData().WithMessage("%s", message)), state, nil)
@@ -148,13 +170,6 @@ func (s *SaturdayDisco) runPoll(message string) error {
 func (s *SaturdayDisco) answerAsk(approved bool, message string) error {
 	data := s.emailData().WithMessage("%s", message)
 	switch s.State {
-	case StateRequestedBadgerApproval:
-		if approved {
-			s.logi(1, "{{green}}boss says it's ok to send the badger, sending badger e-mail{{/}}")
-			return s.sendEmail(s.emailForList("badger", data), StateBadgerSent, nil)
-		}
-		s.logi(1, "{{red}}boss says not to badger folks, so i won't{{/}}")
-		s.transitionTo(StateBadgerNotSent)
 	case StateRequestedGameOnApproval:
 		if !approved {
 			s.logi(1, "{{green}}boss says it's not ok to send game on, sending no-game e-mail{{/}}")
@@ -197,6 +212,17 @@ func (e TemplateData) FridayCall() string {
 	return formatEventTime(e.T.Add(-day - 4*time.Hour))
 }
 
+func (e TemplateData) Quorum() int {
+	return QUORUM
+}
+
+func (e TemplateData) LastBadger() string {
+	if e.LastBadgerAt.IsZero() {
+		return ""
+	}
+	return formatEventTime(e.LastBadgerAt)
+}
+
 func (e TemplateData) WhatsNext() string {
 	switch e.State {
 	case StatePending:
@@ -204,14 +230,12 @@ func (e TemplateData) WhatsNext() string {
 	case StatePlanSent:
 		return fmt.Sprintf("Game on goes to the list %s", e.NextEvent)
 	case StateInviteSent:
-		return fmt.Sprintf("The poll is running.  I'll check for quorum %s", e.NextEvent)
-	case StateRequestedBadgerApproval:
-		return fmt.Sprintf("Waiting on you: badger the list?  It sends on its own %s", e.NextEvent)
+		return fmt.Sprintf("The poll is running.  I'll check for quorum %s, and only nudge you about a badger if we're short", e.NextEvent)
 	case StateRequestedGameOnApproval:
 		return fmt.Sprintf("Waiting on you: call game on?  It sends on its own %s", e.NextEvent)
 	case StateRequestedNoGameApproval:
 		return fmt.Sprintf("Waiting on you: call no game?  It sends on its own %s", e.NextEvent)
-	case StateBadgerSent, StateBadgerNotSent:
+	case StateAwaitingCall:
 		return fmt.Sprintf("I'll check for quorum %s, then ask you to call game on or no game", e.NextEvent)
 	case StateGameOnSent:
 		return fmt.Sprintf("Game on is out.  The reminder goes to the list %s", e.NextEvent)
@@ -235,6 +259,7 @@ type Allowed struct {
 	Pause    bool `json:"pause"`
 	Reset    bool `json:"reset"`
 	SetCount bool `json:"setCount"`
+	Badger   bool `json:"badger"`
 }
 
 func (e TemplateData) Allowed() Allowed {
@@ -249,6 +274,7 @@ func (e TemplateData) Allowed() Allowed {
 		Pause:    e.State != StateAbort,
 		Reset:    true,
 		SetCount: e.Poll,
+		Badger:   e.badgerAllowed(),
 	}
 }
 
@@ -273,7 +299,7 @@ func (e TemplateData) Previews() map[string]Preview {
 	if e.Allowed().RunPoll {
 		previews["invitation"] = e.preview("invitation")
 	}
-	if e.State == StateRequestedBadgerApproval {
+	if e.Allowed().Badger {
 		previews["badger"] = e.preview("badger")
 	}
 	return previews
@@ -301,8 +327,6 @@ func (e TemplateData) JSONForBoss() string {
 
 	ask := ""
 	switch e.State {
-	case StateRequestedBadgerApproval:
-		ask = "badger"
 	case StateRequestedGameOnApproval:
 		ask = "game_on"
 	case StateRequestedNoGameApproval:
@@ -321,12 +345,13 @@ func (e TemplateData) JSONForBoss() string {
 		"recommendation": e.Recommendation(),
 		"whatsNext":      e.WhatsNext(),
 		"nextEvent":      e.NextEvent,
+		"lastBadgerAt":   e.LastBadger(),
 		"nextEventAt":    e.SaturdayDiscoSnapshot.NextEvent.In(clock.Timezone).Format(time.RFC3339),
 		"allowed":        e.Allowed(),
 		"participants":   participants,
 		"total":          e.Participants.Count(),
 		"hasQuorum":      e.HasQuorum,
-		"quorum":         QUORUM,
+		"quorum":         e.Quorum(),
 		"previews":       e.Previews(),
 	})
 	return string(out)

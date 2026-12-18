@@ -3,13 +3,13 @@ import { EmailAddress } from "./email.js"
 
 let data = window.DATA
 
-const askPreviewKey = { badger: "badger", game_on: "gameOn", no_game: "noGame" }
+const askPreviewKey = { game_on: "gameOn", no_game: "noGame" }
 
 class SaturdayBoss {
     oninit() {
         this.busy = false
         this.error = null
-        this.messages = { ask: "", poll: "", gameOn: "", noGame: "" }
+        this.messages = { ask: "", poll: "", gameOn: "", noGame: "", badger: "" }
         this.openPreviews = {}
         this.openPlayers = {}
         this.countEdits = {}
@@ -87,7 +87,7 @@ class SaturdayBoss {
     reset() {
         this.act({ commandType: "reset" }, () => {
             this.confirmingReset = false
-            this.messages = { ask: "", poll: "", gameOn: "", noGame: "" }
+            this.messages = { ask: "", poll: "", gameOn: "", noGame: "", badger: "" }
             this.openPlayers = {}
             this.countEdits = {}
         })
@@ -287,6 +287,18 @@ class SaturdayBoss {
         )
     }
 
+    badger() {
+        if (!data.allowed.badger) return null
+        return m("section#badger-section",
+            m("h2", "Badger"),
+            m("p.hint", "Emails the list that we're still short.  Send it as often as you like; it doesn't change what Disco does next."),
+            this.messageBox("badger-message", "badger"),
+            this.preview("badger", data.previews.badger, "the badger email"),
+            m(".button-row", this.button("send-badger", "Send a badger", () => this.sendNow("badger", "badger"))),
+            data.lastBadgerAt && m("#last-badger", "Last sent " + data.lastBadgerAt),
+        )
+    }
+
     always() {
         return m("section#always-section",
             m("h2", "Any time"),
@@ -318,6 +330,7 @@ class SaturdayBoss {
             this.whatsNext(),
             this.runPoll(),
             this.players(),
+            this.badger(),
             this.always(),
         )
     }
