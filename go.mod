@@ -13,8 +13,7 @@ require (
 	github.com/gomarkdown/markdown v0.0.0-20261218202228-63b454c87f4b
 	github.com/google/uuid v1.6.0
 	github.com/grokify/html-strip-tags-go v0.1.0
-	github.com/labstack/echo/v4 v4.16.6
-	github.com/labstack/gommon v0.5.0
+	github.com/labstack/echo/v5 v5.5.0
 	github.com/onsi/biloba v0.26.0
 	github.com/onsi/ginkgo/v2 v2.38.0
 	github.com/onsi/gomega v1.46.0
@@ -52,8 +51,6 @@ require (
 	github.com/google/pprof v0.0.0-20261213200306-ca7c90aa472b // indirect
 	github.com/invopop/jsonschema v0.14.0 // indirect
 	github.com/jehiah/agentdetection v0.0.0-20260504180809-d55902bec14c // indirect
-	github.com/mattn/go-colorable v0.1.16 // indirect
-	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/pb33f/go-yaml v0.2.0 // indirect
 	github.com/pb33f/ordered-map/v2 v2.3.2 // indirect
 	github.com/standard-webhooks/standard-webhooks/libraries v1.4.2 // indirect
@@ -61,8 +58,6 @@ require (
 	github.com/tidwall/match v1.2.0 // indirect
 	github.com/tidwall/pretty v1.3.1 // indirect
 	github.com/tidwall/sjson v1.2.12 // indirect
-	github.com/valyala/bytebufferpool v1.0.0 // indirect
-	github.com/valyala/fasttemplate v1.2.2 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/otel v1.48.0 // indirect
 	go.opentelemetry.io/otel/log v1.48.0 // indirect

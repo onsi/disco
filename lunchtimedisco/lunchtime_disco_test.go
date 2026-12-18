@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -116,8 +116,7 @@ var _ = Describe("LunchtimeDisco", func() {
 		outbox.Clear() //clear out the welcome email
 
 		e := echo.New()
-		e.Logger.SetOutput(GinkgoWriter)
-		server.NewServer(e, "../", conf, outbox, db, nil, disco).Configure()
+		server.NewServer(e, GinkgoWriter, "../", conf, outbox, db, nil, disco).Configure()
 		app.Store(e)
 		DeferCleanup(func() { app.Store(nil) })
 

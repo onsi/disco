@@ -2,11 +2,11 @@ package server
 
 import (
 	"io"
+	"log/slog"
 	"net/http"
 
-	"github.com/labstack/echo/v4"
-	"github.com/labstack/echo/v4/middleware"
-	"github.com/labstack/gommon/log"
+	"github.com/labstack/echo/v5"
+	"github.com/labstack/echo/v5/middleware"
 	"github.com/onsi/disco/config"
 	"github.com/onsi/disco/lunchtimedisco"
 	"github.com/onsi/disco/mail"
@@ -22,6 +22,7 @@ type TemplateData struct {
 
 type Server struct {
 	e              *echo.Echo
+	logOutput      io.Writer
 	rootPath       string
 	config         config.Config
 	outbox         mail.OutboxInt
@@ -30,9 +31,10 @@ type Server struct {
 	lunchtimeDisco *lunchtimedisco.LunchtimeDisco
 }
 
-func NewServer(e *echo.Echo, rootPath string, conf config.Config, outbox mail.OutboxInt, db s3db.S3DBInt, saturdayDisco *saturdaydisco.SaturdayDisco, lunchtimeDisco *lunchtimedisco.LunchtimeDisco) *Server {
+func NewServer(e *echo.Echo, logOutput io.Writer, rootPath string, conf config.Config, outbox mail.OutboxInt, db s3db.S3DBInt, saturdayDisco *saturdaydisco.SaturdayDisco, lunchtimeDisco *lunchtimedisco.LunchtimeDisco) *Server {
 	return &Server{
 		e:              e,
+		logOutput:      logOutput,
 		rootPath:       rootPath,
 		config:         conf,
 		outbox:         outbox,
@@ -49,15 +51,15 @@ func (s *Server) Start() error {
 
 func (s *Server) Configure() {
 	s.e.Renderer = NewTemplateRenderer(s.rootPath, s.config.IsDev())
-	s.e.Logger.SetLevel(log.INFO)
+	s.e.Logger = slog.New(slog.NewJSONHandler(s.logOutput, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	if s.config.IsDev() {
-		s.e.Debug = true
+		s.e.HTTPErrorHandler = echo.DefaultHTTPErrorHandler(true)
 	}
 	s.RegisterRoutes()
 }
 
 func (s *Server) RegisterRoutes() {
-	s.e.Use(middleware.Logger())
+	s.e.Use(middleware.RequestLogger())
 	s.e.Static("/img", "img")
 	s.e.GET("/healthz", s.Healthz)
 	s.e.GET("/", s.Index)
@@ -68,11 +70,11 @@ func (s *Server) RegisterRoutes() {
 	s.e.POST("/lunchtime/:guid", s.LunchtimeSubmit)
 }
 
-func (s *Server) Healthz(c echo.Context) error {
+func (s *Server) Healthz(c *echo.Context) error {
 	return c.NoContent(http.StatusOK)
 }
 
-func (s *Server) Index(c echo.Context) error {
+func (s *Server) Index(c *echo.Context) error {
 	t := TemplateData{TurnstileSiteKey: s.config.TurnstileSiteKey}
 	if s.saturdayDisco != nil {
 		t.Saturday = s.saturdayDisco.TemplateData()
@@ -83,14 +85,14 @@ func (s *Server) Index(c echo.Context) error {
 	return c.Render(http.StatusOK, "index", t)
 }
 
-func (s *Server) IncomingSaturdayEmail(c echo.Context) error {
+func (s *Server) IncomingSaturdayEmail(c *echo.Context) error {
 	data, err := io.ReadAll(c.Request().Body)
 	if err != nil {
 		return c.NoContent(http.StatusInternalServerError)
 	}
-	email, err := mail.ParseIncomingEmail(s.db, data, s.e.Logger.Output())
+	email, err := mail.ParseIncomingEmail(s.db, data, s.logOutput)
 	if err != nil {
-		s.e.Logger.Errorf("failed to parse incoming email: %s", err.Error())
+		s.e.Logger.Error("failed to parse incoming email", "error", err.Error())
 		return c.String(http.StatusInternalServerError, err.Error())
 	}
 
@@ -98,21 +100,21 @@ func (s *Server) IncomingSaturdayEmail(c echo.Context) error {
 	return c.NoContent(http.StatusOK)
 }
 
-func (s *Server) IncomingLunchtimeEmail(c echo.Context) error {
+func (s *Server) IncomingLunchtimeEmail(c *echo.Context) error {
 	data, err := io.ReadAll(c.Request().Body)
 	if err != nil {
 		return c.NoContent(http.StatusInternalServerError)
 	}
-	email, err := mail.ParseIncomingEmail(s.db, data, s.e.Logger.Output())
+	email, err := mail.ParseIncomingEmail(s.db, data, s.logOutput)
 	if err != nil {
-		s.e.Logger.Errorf("failed to parse incoming email: %s", err.Error())
+		s.e.Logger.Error("failed to parse incoming email", "error", err.Error())
 		return c.String(http.StatusInternalServerError, err.Error())
 	}
 	s.lunchtimeDisco.HandleIncomingEmail(email)
 	return c.NoContent(http.StatusOK)
 }
 
-func (s *Server) Lunchtime(c echo.Context) error {
+func (s *Server) Lunchtime(c *echo.Context) error {
 	data := s.lunchtimeDisco.TemplateData()
 	guid := c.Param("guid")
 	if guid == data.GUID {
@@ -127,7 +129,7 @@ func (s *Server) Lunchtime(c echo.Context) error {
 	return c.String(http.StatusNotFound, "not found - check your inbox for the latest game link")
 }
 
-func (s *Server) LunchtimeSubmit(c echo.Context) error {
+func (s *Server) LunchtimeSubmit(c *echo.Context) error {
 	data := s.lunchtimeDisco.TemplateData()
 	guid := c.Param("guid")
 	if guid == data.GUID {

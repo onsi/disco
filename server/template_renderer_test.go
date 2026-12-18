@@ -38,8 +38,8 @@ var _ = Describe("TemplateRenderer", func() {
 			done := make(chan error, 2)
 			go func() {
 				defer GinkgoRecover()
-				done <- renderer.Render(&bytes.Buffer{}, "broken", nil, nil)
-				done <- renderer.Render(&bytes.Buffer{}, "broken", nil, nil)
+				done <- renderer.Render(nil, &bytes.Buffer{}, "broken", nil)
+				done <- renderer.Render(nil, &bytes.Buffer{}, "broken", nil)
 			}()
 			for i := 0; i < 2; i++ {
 				select {
@@ -66,7 +66,7 @@ var _ = Describe("TemplateRenderer", func() {
 					defer GinkgoRecover()
 					defer wg.Done()
 					buf := &bytes.Buffer{}
-					Ω(renderer.Render(buf, "page", nil, nil)).Should(Succeed())
+					Ω(renderer.Render(nil, buf, "page", nil)).Should(Succeed())
 					Ω(buf.String()).Should(ContainSubstring("console.log"))
 				}()
 			}

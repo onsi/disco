@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/onsi/biloba"
 	"github.com/onsi/disco/lunchtimedisco"
 	"github.com/onsi/disco/mail"

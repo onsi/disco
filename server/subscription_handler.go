@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/onsi/disco/mail"
 	"github.com/onsi/say"
 )
@@ -53,7 +53,7 @@ func (s *Server) verifyTurnstile(token string) bool {
 	if err != nil {
 		return false
 	}
-	say.Fplni(s.e.Logger.Output(), 0, "{{yellow}}Turnstile response: %s{{/}}", string(data))
+	say.Fplni(s.logOutput, 0, "{{yellow}}Turnstile response: %s{{/}}", string(data))
 	var result struct {
 		Success bool `json:"success"`
 	}
@@ -61,21 +61,21 @@ func (s *Server) verifyTurnstile(token string) bool {
 	return result.Success
 }
 
-func (s *Server) Subscribe(c echo.Context) error {
-	say.Fplni(s.e.Logger.Output(), 0, "{{green}}Got a subscription request{{/}}")
+func (s *Server) Subscribe(c *echo.Context) error {
+	say.Fplni(s.logOutput, 0, "{{green}}Got a subscription request{{/}}")
 	var request SubscriptionRequest
 	if err := c.Bind(&request); err != nil {
-		say.Fplni(s.e.Logger.Output(), 1, "{{red}}Failed to bind request %s{{/}}", err.Error())
+		say.Fplni(s.logOutput, 1, "{{red}}Failed to bind request %s{{/}}", err.Error())
 		return c.String(http.StatusBadRequest, err.Error())
 	}
 
 	if !s.verifyTurnstile(request.TurnstileToken) {
-		say.Fplni(s.e.Logger.Output(), 1, "{{red}}Turnstile verification failed{{/}}")
+		say.Fplni(s.logOutput, 1, "{{red}}Turnstile verification failed{{/}}")
 		return c.String(http.StatusForbidden, "Human verification failed")
 	}
 
 	if !request.WantsSaturday && !request.WantsLunchtime {
-		say.Fplni(s.e.Logger.Output(), 1, "{{red}}No subscription type selected - ignoring{{/}}")
+		say.Fplni(s.logOutput, 1, "{{red}}No subscription type selected - ignoring{{/}}")
 		return c.String(http.StatusBadRequest, "No subscription type selected")
 	}
 
@@ -83,14 +83,14 @@ func (s *Server) Subscribe(c echo.Context) error {
 	request.Message = truncate(strings.TrimSpace(request.Message), 1000)
 
 	if request.Email == "" {
-		say.Fplni(s.e.Logger.Output(), 1, "{{red}}Email is required but missing{{/}}")
+		say.Fplni(s.logOutput, 1, "{{red}}Email is required but missing{{/}}")
 		return c.String(http.StatusBadRequest, "Email is required")
 	}
 
 	body := &strings.Builder{}
 	err := subscribeTemplate.Execute(body, request)
 	if err != nil {
-		say.Fplni(s.e.Logger.Output(), 1, "{{red}}Failed to render email body %s{{/}}", err.Error())
+		say.Fplni(s.logOutput, 1, "{{red}}Failed to render email body %s{{/}}", err.Error())
 		return c.String(http.StatusInternalServerError, err.Error())
 	}
 	err = s.outbox.SendEmail(mail.E().
@@ -98,9 +98,9 @@ func (s *Server) Subscribe(c echo.Context) error {
 		WithTo(s.config.BossEmail).
 		WithSubject("New Subscription Request").WithBody(body.String()))
 	if err != nil {
-		say.Fplni(s.e.Logger.Output(), 1, "{{red}}Failed to send email %s{{/}}", err.Error())
+		say.Fplni(s.logOutput, 1, "{{red}}Failed to send email %s{{/}}", err.Error())
 		return c.String(http.StatusInternalServerError, err.Error())
 	}
-	say.Fplni(s.e.Logger.Output(), 1, "{{green}}Sent email{{/}}")
+	say.Fplni(s.logOutput, 1, "{{green}}Sent email{{/}}")
 	return c.NoContent(http.StatusOK)
 }

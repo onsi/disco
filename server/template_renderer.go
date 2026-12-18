@@ -10,7 +10,7 @@ import (
 	"sync"
 
 	esbuild "github.com/evanw/esbuild/pkg/api"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 type Template struct {
@@ -32,7 +32,7 @@ func NewTemplateRenderer(rootPath string, reload bool) *Template {
 	}
 }
 
-func (t *Template) Render(w io.Writer, name string, data any, c echo.Context) error {
+func (t *Template) Render(c *echo.Context, w io.Writer, name string, data any) error {
 	templates, err := t.loadTemplates()
 	if err != nil {
 		return err

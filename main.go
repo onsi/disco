@@ -2,10 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"time"
 
-	"github.com/labstack/echo/v4"
-	"github.com/labstack/gommon/log"
+	"github.com/labstack/echo/v5"
 	"github.com/onsi/disco/clock"
 	"github.com/onsi/disco/config"
 	"github.com/onsi/disco/lunchtimedisco"
@@ -32,7 +32,7 @@ func main() {
 		realDb, err := s3db.NewS3DB()
 		say.ExitIfError("could not build S3 DB", err)
 		fakeOutbox := mail.NewFakeOutbox()
-		fakeOutbox.EnableLogging(e.Logger.Output())
+		fakeOutbox.EnableLogging(os.Stdout)
 		outbox = fakeOutbox
 		forecaster = weather.NewForecaster(realDb) //let's actually cache the emoji!
 
@@ -91,10 +91,10 @@ func main() {
 
 	saturdayDisco, err = saturdaydisco.NewSaturdayDisco(
 		conf,
-		e.Logger.Output(),
+		os.Stdout,
 		clock.NewAlarmClock(),
 		outbox,
-		saturdaydisco.NewInterpreter(e.Logger.Output()),
+		saturdaydisco.NewInterpreter(os.Stdout),
 		forecaster,
 		db,
 	)
@@ -102,7 +102,7 @@ func main() {
 
 	lunchtimeDisco, err = lunchtimedisco.NewLunchtimeDisco(
 		conf,
-		e.Logger.Output(),
+		os.Stdout,
 		clock.NewAlarmClock(),
 		outbox,
 		forecaster,
@@ -110,5 +110,5 @@ func main() {
 	)
 	say.ExitIfError("could not build Lunchtime Disco", err)
 
-	log.Fatal(server.NewServer(e, "./", conf, outbox, db, saturdayDisco, lunchtimeDisco).Start())
+	say.ExitIfError("server failed", server.NewServer(e, os.Stdout, "./", conf, outbox, db, saturdayDisco, lunchtimeDisco).Start())
 }
