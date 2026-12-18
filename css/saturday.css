@@ -1,0 +1,228 @@
+@import url("./lunchtime.css");
+#content {
+    min-width: 0;
+    padding-bottom: 40px;
+}
+#page {
+    max-width: 760px;
+    margin: 0 auto;
+}
+textarea {
+    font-family: inherit;
+}
+h1 {
+    font-size: 1.6em;
+    margin: 12px 0;
+}
+section {
+    margin: 0 0 24px 0;
+}
+h2 {
+    font-size: 1.25em;
+    margin: 16px 0 8px 0;
+}
+h3 {
+    font-size: 1.05em;
+    margin: 0 0 8px 0;
+}
+button {
+    min-height: 48px;
+    padding: 10px 16px;
+}
+input[type="text"], input[type="number"], textarea {
+    width: 100%;
+    font-size: 1em;
+    padding: 10px;
+    border-radius: 8px;
+    border: 1px solid #ccc;
+    margin: 6px 0;
+}
+input[type="number"] {
+    width: 90px;
+    min-height: 48px;
+    margin: 0;
+}
+.hint {
+    color: #666;
+    font-size: 0.9em;
+    margin: 4px 0 8px 0;
+}
+.banner {
+    padding: 14px;
+    border-radius: 10px;
+    margin: 10px 0;
+    font-weight: bold;
+}
+.banner.poll {
+    background-color: var(--yellow);
+    color: #000;
+    border: 3px solid #b8860b;
+}
+.banner.fine {
+    background-color: #c6f7c6;
+    color: #14532d;
+}
+.banner.unknown {
+    background-color: #eee;
+    color: #555;
+}
+.banner.error {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background-color: var(--red);
+    color: white;
+    overflow-wrap: anywhere;
+}
+.banner.error button {
+    margin-top: 8px;
+    background-color: white;
+    color: var(--red);
+}
+#game-when {
+    font-size: 1.2em;
+    font-weight: bold;
+}
+.forecast {
+    display: flex;
+    flex-flow: row nowrap;
+    align-items: center;
+    gap: 12px;
+    margin: 10px 0;
+}
+.forecast.none {
+    color: #666;
+}
+.forecast .emoji {
+    font-size: 3em;
+}
+.forecast-details {
+    display: flex;
+    flex-flow: column nowrap;
+    gap: 2px;
+    min-width: 0;
+}
+#forecast-short {
+    font-weight: bold;
+}
+#whats-next {
+    font-size: 1.1em;
+    margin: 8px 0;
+}
+.button-row {
+    gap: 10px;
+}
+.button-row button {
+    flex: 1 1 140px;
+}
+.delay-row button {
+    flex: 0 0 auto;
+}
+.card {
+    background-color: #fafafa;
+    border-radius: 10px;
+    padding: 12px;
+    margin: 12px 0;
+}
+.preview-toggle {
+    display: block;
+    width: 100%;
+    margin: 6px 0;
+    background-color: #fff;
+    color: #333;
+}
+.preview {
+    max-width: 100%;
+    max-height: 400px;
+    overflow: auto;
+    border: 1px solid #ccc;
+    border-radius: 8px;
+    padding: 10px;
+    margin: 6px 0;
+    background-color: #fff;
+    font-size: 0.9em;
+    overflow-wrap: anywhere;
+    contain: content;
+}
+.preview-subject {
+    font-weight: bold;
+    margin-bottom: 8px;
+}
+.preview-body img {
+    max-width: 100%;
+}
+#total {
+    font-size: 1.2em;
+    margin: 8px 0;
+}
+#total-count {
+    font-weight: bold;
+}
+#total.quorum {
+    color: var(--green);
+}
+.player {
+    border: 1px solid #ddd;
+    border-radius: 10px;
+    padding: 10px;
+    margin: 8px 0;
+}
+.player-header {
+    display: flex;
+    flex-flow: row nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+.player-who {
+    min-width: 0;
+}
+.player-name {
+    font-weight: bold;
+    overflow-wrap: anywhere;
+}
+.player-address {
+    font-size: 0.8em;
+    color: #666;
+    overflow-wrap: anywhere;
+}
+.player-header .player-count {
+    font-size: 1.5em;
+    font-weight: bold;
+}
+.player-controls {
+    display: flex;
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+}
+.replies-toggle {
+    background-color: #fff;
+    color: #333;
+}
+.replies {
+    margin-top: 8px;
+}
+.reply {
+    background-color: #fafafa;
+    border-radius: 8px;
+    padding: 8px;
+    margin: 6px 0;
+    font-size: 0.9em;
+}
+.reply-meta {
+    color: #666;
+    font-size: 0.85em;
+    overflow-wrap: anywhere;
+}
+.reply-subject {
+    font-weight: bold;
+}
+.reply-text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+#add-player-form {
+    margin-top: 16px;
+}

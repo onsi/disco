@@ -13,10 +13,11 @@ machines that invite players, count replies, and call game / no-game with the bo
 - `saturdaydisco/` — the Saturday game. The boss drives it from a weekly dashboard
   (`/saturday/:bossguid`) through the synchronous `HandleDashboardCommand`. The poll is off by
   default; only in a poll week does an LLM interpret player replies into head counts
-  (`interpreter.go`). Templates are `templates/*.tmpl.md` (markdown → HTML).
+  (`interpreter.go`). Templates are `templates/*.tmpl.md` (markdown → HTML). The dashboard specs
+  (`saturday_dashboard_test.go`) drive a browser too (Biloba); the state-machine specs don't.
 - `lunchtimedisco/` — the weekday lunchtime game. Players pick game slots on a web page
   (`/lunchtime/:guid`); the boss drives it from a separate boss page (`/lunchtime/:bossguid`).
-  Its spec suite is the only one that drives a browser (Biloba).
+  Its spec suite drives a browser (Biloba).
 - `server/` — Echo routes, the `/subscribe` form (Cloudflare Turnstile), and the template renderer,
   which bundles `js/*.js` (Mithril, from `node_modules`) with esbuild **at request time** — cached in
   PROD, rebuilt every request in DEV. So `node_modules` must exist wherever the binary runs.
@@ -99,7 +100,7 @@ restarting the machine (and emailing the boss) on its own.
 - **Keep the LLM out of the loop in ordinary specs.** The state machines take an `InterpreterInt`;
   their specs use `FakeInterpreter`. Only the interpreter's own spec and the emoji spec call the real
   model, behind the opt-in env var — those are the integration tests proving the prompt works.
-- **Read the `biloba-go:*` skills BEFORE touching a Biloba spec (`lunchtimedisco/`). Every time.** At
+- **Read the `biloba-go:*` skills BEFORE touching a Biloba spec (`lunchtimedisco/`, `saturdaydisco/saturday_dashboard_test.go`). Every time.** At
   minimum `biloba-go:write-tests` and `biloba-go:flaky-specs`; the `ginkgo:*`/`gomega:*` skills are
   load-bearing the same way. Reading the existing specs is not a substitute. Upshot of the skills:
   - **Biloba polls by default.** Write the fully-applied form — `b.Click(sel)`, `b.SetValue(sel, v)`,

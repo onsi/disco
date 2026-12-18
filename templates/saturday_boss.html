@@ -6,13 +6,15 @@
     <meta charset="utf-8">
     <meta name="viewport"
         content="target-densitydpi=device-dpi, width=device-width, user-scalable=no, maximum-scale=1, minimum-scale=1" />
-    <title>🪩 Southeast Denver Ultimate Frisbee</title>
+    <title>🪩 Saturday Disco</title>
 
+    {{ build "css/saturday.css" "style" }}
     <script>window.DATA = JSON.parse({{ .Saturday.JSONForBoss }})</script>
 </head>
 
 <body>
     <div id="content"></div>
+    {{ build "js/saturday_boss.js" "script" }}
 </body>
 
 </html>
