@@ -1,15 +1,35 @@
 import m from "mithril"
 import { EmailAddress } from "./email.js"
+import { Drafts, EmailEditor, emailFrame } from "./email_editor.js"
 
 let data = window.DATA
 
-const askPreviewKey = { game_on: "gameOn", no_game: "noGame" }
+const url = "/saturday/" + data.bossGuid
+
+async function fetchJSON(url, options) {
+    let response
+    try {
+        response = await fetch(url, options)
+    } catch (e) {
+        throw new Error("Couldn't reach Disco: " + e.message)
+    }
+    const text = await response.text()
+    if (!response.ok) throw Object.assign(new Error(text), { status: response.status })
+    return JSON.parse(text)
+}
+
+const post = (url, body) => fetchJSON(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+})
 
 class SaturdayBoss {
     oninit() {
         this.busy = false
         this.error = null
-        this.messages = { ask: "", poll: "", gameOn: "", noGame: "", badger: "" }
+        this.drafts = new Drafts(data.drafts, data.emails[0].name)
+        window.addEventListener("beforeunload", (e) => { if (this.drafts.hasUnsaved()) e.preventDefault() })
         this.openPreviews = {}
         this.openPlayers = {}
         this.countEdits = {}
@@ -20,46 +40,55 @@ class SaturdayBoss {
     }
 
     async act(command, onSuccess) {
-        if (this.busy) return
+        if (this.busy) return false
         this.busy = true
         this.error = null
         m.redraw()
         try {
-            const response = await fetch("/saturday/" + data.bossGuid, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(command),
-            })
-            const text = await response.text()
-            if (response.ok) {
-                data = JSON.parse(text)
-                onSuccess && onSuccess()
-            } else {
-                this.error = { status: response.status, text: text }
-            }
+            data = await post(url, command)
+            this.drafts.update(data.drafts)
+            onSuccess && onSuccess()
         } catch (e) {
-            this.error = { status: 0, text: "Couldn't reach Disco: " + e.message }
+            this.error = { status: e.status, text: e.message }
         }
         this.busy = false
         m.redraw()
+        return !this.error
     }
 
-    answerAsk(commandType, extra) {
-        this.act({
-            commandType: commandType,
-            state: data.state,
-            message: this.messages.ask,
-            ...extra,
-        }, () => { this.messages.ask = "" })
+    saveDraft(name) {
+        const draft = this.drafts.get(name)
+        return this.act({ commandType: "save_draft", email: name, draft: draft }, () => this.drafts.settle(name, draft))
+    }
+
+    standardEmail(name) {
+        this.drafts.change(name, new Drafts().get(name))
+        return this.saveDraft(name)
+    }
+
+    // The caller builds the command before the save, so an answer still carries the state the boss was looking at.
+    async send(emailName, command) {
+        if (this.drafts.isUnsaved(emailName) && !await this.saveDraft(emailName)) return
+        this.act(command)
+    }
+
+    answer(commandType) {
+        this.send(this.answers()[commandType], { commandType: commandType, state: data.state })
+    }
+
+    // Denying no game sends nothing.
+    answers() {
+        return { game_on: { approve: "game_on", deny: "no_game" }, no_game: { approve: "no_game" } }[data.ask]
     }
 
     delay() {
         const hours = parseInt(this.delayHours, 10)
-        this.answerAsk("delay", { hours: isNaN(hours) ? 0 : hours })
+        this.act({ commandType: "delay", state: data.state, hours: isNaN(hours) ? 0 : hours })
     }
 
-    sendNow(commandType, key) {
-        this.act({ commandType: commandType, message: this.messages[key] }, () => { this.messages[key] = "" })
+    openInEditor(name) {
+        this.drafts.selected = name
+        document.querySelector("#emails-section").scrollIntoView()
     }
 
     setCount(address, participant) {
@@ -87,7 +116,7 @@ class SaturdayBoss {
     reset() {
         this.act({ commandType: "reset" }, () => {
             this.confirmingReset = false
-            this.messages = { ask: "", poll: "", gameOn: "", noGame: "", badger: "" }
+            this.drafts.discardEdits()
             this.openPlayers = {}
             this.countEdits = {}
         })
@@ -97,35 +126,29 @@ class SaturdayBoss {
         return m("button", { id: id, class: classes, disabled: this.busy || !!disabled, onclick: onclick }, label)
     }
 
-    messageBox(id, key) {
-        return m("textarea.message-box", {
-            id: id,
-            rows: 3,
-            maxLength: 1000,
-            placeholder: "Optional message, sent at the top of the email",
-            value: this.messages[key],
-            oninput: (e) => { this.messages[key] = e.target.value },
-        })
-    }
-
-    preview(key, preview, label) {
-        if (!preview) return null
-        const open = !!this.openPreviews[key]
-        return [
-            m("button.preview-toggle", {
-                id: "toggle-preview-" + key,
-                "aria-expanded": String(open),
-                onclick: () => { this.openPreviews[key] = !open },
-            }, (open ? "Hide " : "Show ") + label),
-            open && m(".preview", { id: "preview-" + key },
-                m(".preview-subject", "Subject: " + preview.subject),
-                m("iframe.preview-body", {
-                    title: label,
-                    sandbox: "",
-                    srcdoc: `<!doctype html><meta charset="utf-8"><body style="margin:0;background:#e9efeb">${preview.html}</body>`,
-                }),
+    emailSent(id, name, verb) {
+        const email = data.emails.find(email => email.name == name)
+        const preview = data.previews[name]
+        const open = !!this.openPreviews[id]
+        const unsaved = this.drafts.isUnsaved(name)
+        return m(".email-sent", { id: "sends-" + id },
+            m(".email-sent-summary",
+                m("span", verb + " the ", m("b", email.label), " email: ",
+                    m("span", { "data-test": "customized" }, this.drafts.isCustomized(name) ? "✏️ customized" : "standard")),
+                m("button.text-button", { id: "edit-" + id, onclick: () => this.openInEditor(name) }, "Edit it"),
             ),
-        ]
+            unsaved && m(".hint", { "data-test": "unsaved" }, "You have unsaved changes to it.  They're saved when you send."),
+            m("button.preview-toggle", {
+                id: "toggle-preview-" + id,
+                "aria-expanded": String(open),
+                onclick: () => { this.openPreviews[id] = !open },
+            }, `${open ? "Hide" : "Show"} the ${email.label} email`),
+            open && m(".preview", { id: "preview-" + id },
+                unsaved && m(".hint", "Without your unsaved changes:"),
+                m(".preview-subject", "Subject: " + preview.subject),
+                emailFrame(preview.html, `The ${email.label} email`),
+            ),
+        )
     }
 
     errorBanner() {
@@ -165,16 +188,18 @@ class SaturdayBoss {
     }
 
     whatsNext() {
-        const key = askPreviewKey[data.ask]
+        const answers = this.answers()
         return m("section#whats-next-section",
             m("h2", "What's next"),
             m("#whats-next", data.whatsNext),
             data.ask && data.allowed.approve && m("#ask",
-                this.messageBox("ask-message", "ask"),
-                this.preview("ask", data.previews[key], "the email Approve sends"),
+                this.emailSent("approve", answers.approve, "Approve sends"),
+                answers.deny ?
+                    this.emailSent("deny", answers.deny, "Deny sends") :
+                    m("#sends-deny.email-sent", "Deny sends nothing and pauses Disco for the week."),
                 m(".button-row",
-                    this.button("approve", "Approve", () => this.answerAsk("approve")),
-                    this.button("deny", "Deny", () => this.answerAsk("deny"), "red"),
+                    this.button("approve", "Approve", () => this.answer("approve")),
+                    this.button("deny", "Deny", () => this.answer("deny"), "red"),
                 ),
                 m(".button-row.delay-row",
                     this.button("delay", "Delay", () => this.delay(), "blue"),
@@ -196,13 +221,9 @@ class SaturdayBoss {
         return m("section#run-poll-section",
             m("h2", "Run a poll"),
             m("p.hint", "Sends the invitation to the list now, and Disco starts counting replies."),
-            this.messageBox("poll-message", "poll"),
-            this.preview("poll", data.previews.invitation, "the invitation"),
+            this.emailSent("poll", "invitation", "Sends"),
             m(".button-row",
-                this.button("run-poll", "Run a poll", () => this.act({
-                    commandType: "run_poll",
-                    message: this.messages.poll,
-                }, () => { this.messages.poll = "" })),
+                this.button("run-poll", "Run a poll", () => this.send("invitation", { commandType: "run_poll" })),
             ),
         )
     }
@@ -282,12 +303,28 @@ class SaturdayBoss {
         )
     }
 
-    sendNowCard(id, title, commandType, key, previewKey, previewLabel) {
+    emails() {
+        return m("section#emails-section",
+            m("h2", "This week's emails"),
+            m(EmailEditor, {
+                emails: data.emails,
+                drafts: this.drafts,
+                busy: this.busy,
+                context: data,
+                onsave: (name) => this.saveDraft(name),
+                onstandard: (name) => this.standardEmail(name),
+                preview: (name, draft) => post(url + "/preview", { email: name, draft: draft }),
+                searchGIFs: window.HAS_GIF_SEARCH ? (query) => fetchJSON(url + "/gifs?q=" + encodeURIComponent(query)) : null,
+            }),
+        )
+    }
+
+    // Sending an email now is the command of the same name.
+    sendNowCard(id, title, name) {
         return m(".card", { id: id + "-card" },
             m("h3", title),
-            this.messageBox(id + "-message", key),
-            this.preview(key, data.previews[previewKey], previewLabel),
-            m(".button-row", this.button(id, title, () => this.sendNow(commandType, key), id == "no-game" ? "red" : "")),
+            this.emailSent(id, name, "Sends"),
+            m(".button-row", this.button(id, title, () => this.send(name, { commandType: name }), id == "no-game" ? "red" : "")),
         )
     }
 
@@ -295,10 +332,9 @@ class SaturdayBoss {
         if (!data.allowed.badger) return null
         return m("section#badger-section",
             m("h2", "Badger"),
-            m("p.hint", "Emails the list that we're still short.  Send it as often as you like; it doesn't change what Disco does next."),
-            this.messageBox("badger-message", "badger"),
-            this.preview("badger", data.previews.badger, "the badger email"),
-            m(".button-row", this.button("send-badger", "Send a badger", () => this.sendNow("badger", "badger"))),
+            m("p.hint", "Emails the list a last call for players.  Send it as often as you like; it doesn't change what Disco does next."),
+            this.emailSent("badger", "badger", "Sends"),
+            m(".button-row", this.button("send-badger", "Send a badger", () => this.send("badger", { commandType: "badger" }))),
             data.lastBadgerAt && m("#last-badger", "Last sent " + data.lastBadgerAt),
         )
     }
@@ -306,8 +342,8 @@ class SaturdayBoss {
     always() {
         return m("section#always-section",
             m("h2", "Any time"),
-            data.allowed.gameOn && this.sendNowCard("game-on", "Game on now", "game_on", "gameOn", "gameOn", "the game-on email"),
-            data.allowed.noGame && this.sendNowCard("no-game", "No game now", "no_game", "noGame", "noGame", "the no-game email"),
+            data.allowed.gameOn && this.sendNowCard("game-on", "Game on now", "game_on"),
+            data.allowed.noGame && this.sendNowCard("no-game", "No game now", "no_game"),
             data.allowed.pause && m(".card",
                 m("p.hint", "No further automatic e-mails this week" + (data.poll ? ", though replies keep being counted." : ".")),
                 m(".button-row", this.button("pause", "Pause Disco this week", () => this.act({ commandType: "pause" }), "blue")),
@@ -333,6 +369,7 @@ class SaturdayBoss {
             this.thisSaturday(),
             this.whatsNext(),
             this.runPoll(),
+            this.emails(),
             this.players(),
             this.badger(),
             this.always(),

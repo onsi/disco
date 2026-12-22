@@ -10,6 +10,42 @@ import (
 	"github.com/onsi/disco/scoreboard"
 )
 
+type EmailName string
+
+const (
+	EmailInvitation EmailName = "invitation"
+	EmailBadger     EmailName = "badger"
+	EmailGameOn     EmailName = "game_on"
+	EmailNoGame     EmailName = "no_game"
+	EmailReminder   EmailName = "reminder"
+)
+
+// Drafts holds only the emails the boss customized.
+type Drafts map[EmailName]scoreboard.Draft
+
+type editableEmail struct {
+	name   EmailName
+	label  string
+	render func(TemplateData) listEmail
+}
+
+var editableEmails = []editableEmail{
+	{EmailInvitation, "Invitation", TemplateData.invitationEmail},
+	{EmailBadger, "Badger", TemplateData.badgerEmail},
+	{EmailGameOn, "Game on", TemplateData.gameOnEmail},
+	{EmailNoGame, "No game", TemplateData.noGameEmail},
+	{EmailReminder, "Reminder", TemplateData.reminderEmail},
+}
+
+func editableEmailNamed(name EmailName) (editableEmail, error) {
+	for _, email := range editableEmails {
+		if email.name == name {
+			return email, nil
+		}
+	}
+	return editableEmail{}, fmt.Errorf("unknown email: %q", name)
+}
+
 type listEmail struct {
 	name    string
 	subject string
@@ -23,7 +59,7 @@ func (l listEmail) preview() Preview {
 func (e TemplateData) invitationEmail() listEmail {
 	design := e.gameDesign(scoreboard.Asking, "🥏", "Who’s in?")
 	design.SignUp = e.signUp()
-	return listEmail{name: "Invitation Email", subject: e.invitationSubject(), design: design}
+	return listEmail{name: "Invitation Email", subject: e.invitationSubject(), design: design.WithDraft(e.Drafts[EmailInvitation])}
 }
 
 func (e TemplateData) badgerEmail() listEmail {
@@ -32,19 +68,19 @@ func (e TemplateData) badgerEmail() listEmail {
 	design.SignUp = e.signUp()
 	design.Players = e.publicPlayers()
 	design.Postscript = missedReply
-	return listEmail{name: "Badger Email", subject: e.withNewTime("Last Call! " + e.GameDate), design: design}
+	return listEmail{name: "Badger Email", subject: e.withNewTime("Last Call! " + e.GameDate), design: design.WithDraft(e.Drafts[EmailBadger])}
 }
 
 func (e TemplateData) gameOnEmail() listEmail {
 	design := e.gameDesign(scoreboard.GameOn, "🎉", "GAME ON!")
 	design.Players = e.publicPlayers()
-	return listEmail{name: "Game On Email", subject: e.withNewTime("GAME ON THIS SATURDAY! " + e.GameDate), design: design}
+	return listEmail{name: "Game On Email", subject: e.withNewTime("GAME ON THIS SATURDAY! " + e.GameDate), design: design.WithDraft(e.Drafts[EmailGameOn])}
 }
 
 func (e TemplateData) reminderEmail() listEmail {
 	design := e.gameDesign(scoreboard.GameOn, "🥏", "Game on TODAY!")
 	design.Players = e.publicPlayers()
-	return listEmail{name: "Reminder Email", subject: e.withNewTime("Reminder: GAME ON TODAY! " + e.GameDate), design: design}
+	return listEmail{name: "Reminder Email", subject: e.withNewTime("Reminder: GAME ON TODAY! " + e.GameDate), design: design.WithDraft(e.Drafts[EmailReminder])}
 }
 
 func (e TemplateData) noGameEmail() listEmail {
@@ -55,7 +91,7 @@ func (e TemplateData) noGameEmail() listEmail {
 		design.Players.Celebrate = false
 		design.Postscript = missedReply
 	}
-	return listEmail{name: "No Game Email", subject: "No Saturday Game This Week " + e.GameDate, design: design}
+	return listEmail{name: "No Game Email", subject: "No Saturday Game This Week " + e.GameDate, design: design.WithDraft(e.Drafts[EmailNoGame])}
 }
 
 const missedReply = "If we missed your reply, please let us know ASAP!"
@@ -66,7 +102,6 @@ func (e TemplateData) design(tone scoreboard.Tone, emoji string, headline string
 		Emoji:    emoji,
 		Headline: headline,
 		Date:     "Saturday " + e.GameDate,
-		Message:  mail.Markdown(e.Message),
 		Footer:   "We also play at lunch during the week.",
 	}
 }

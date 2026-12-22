@@ -20,6 +20,7 @@ import (
 	"github.com/onsi/disco/mail"
 	"github.com/onsi/disco/s3db"
 	. "github.com/onsi/disco/saturdaydisco"
+	"github.com/onsi/disco/scoreboard"
 	"github.com/onsi/disco/weather"
 )
 
@@ -79,13 +80,21 @@ var _ = Describe("SaturdayDisco", func() {
 				GinkgoHelper()
 				return disco.HandleDashboardCommand(command)
 			}
-			var ask = func(commandType DashboardCommandType, state SaturdayDiscoState, message string) error {
+			var ask = func(commandType DashboardCommandType, state SaturdayDiscoState) error {
 				GinkgoHelper()
-				return dash(DashboardCommand{CommandType: commandType, State: state, Message: message})
+				return dash(DashboardCommand{CommandType: commandType, State: state})
 			}
-			var startPoll = func(message ...string) {
+			var saveDraft = func(email EmailName, draft scoreboard.Draft) error {
 				GinkgoHelper()
-				Ω(dash(DashboardCommand{CommandType: DashboardRunPoll, Message: strings.Join(message, "")})).Should(Succeed())
+				return dash(DashboardCommand{CommandType: DashboardSaveDraft, Email: email, Draft: draft})
+			}
+			var setMessage = func(email EmailName, message string) {
+				GinkgoHelper()
+				Ω(saveDraft(email, scoreboard.Draft{Message: message})).Should(Succeed())
+			}
+			var startPoll = func() {
+				GinkgoHelper()
+				Ω(dash(DashboardCommand{CommandType: DashboardRunPoll})).Should(Succeed())
 			}
 			var setCount = func(address mail.EmailAddress, count int) {
 				GinkgoHelper()
@@ -212,6 +221,17 @@ var _ = Describe("SaturdayDisco", func() {
 						Ω(disco.GetSnapshot().LastBadgerAt).Should(BeTemporally("==", sent))
 					})
 
+					It("keeps the drafts across a restart", func() {
+						boot()
+						draft := scoreboard.Draft{Headline: "Burn off the turkey", GIF: scoreboard.GIF{URL: "https://media.example.com/turkey.gif", Alt: "a turkey", Width: 480, Height: 270}}
+						Ω(saveDraft(EmailReminder, draft)).Should(Succeed())
+						Ω(fetch().Drafts).Should(Equal(Drafts{EmailReminder: draft}))
+
+						disco.Stop()
+						boot()
+						Ω(disco.GetSnapshot().Drafts).Should(Equal(Drafts{EmailReminder: draft}))
+					})
+
 					It("saves the backup whenever a schedule event occurs", func() {
 						boot()
 						clock.Fire()
@@ -285,6 +305,7 @@ var _ = Describe("SaturdayDisco", func() {
 							BossGUID:   "old-guid",
 							PlayerGUID: "old-player-guid",
 							Poll:       true,
+							Drafts:     Drafts{EmailGameOn: {Headline: "Last week's"}},
 							T:          clockpkg.NextSaturdayAt10Or1030(now.Add(-time.Hour * 24 * 7)),
 							NextEvent:  clockpkg.NextSaturdayAt10Or1030(now.Add(-time.Hour * 24 * 7)).Add(-2*time.Hour*24 + 8*time.Hour),
 						})
@@ -299,6 +320,7 @@ var _ = Describe("SaturdayDisco", func() {
 						Ω(disco.GetSnapshot()).Should(HaveState(StatePending))
 						Ω(disco.GetSnapshot()).Should(HaveCount(0))
 						Ω(disco.GetSnapshot()).Should(HavePoll(false))
+						Ω(disco.GetSnapshot().Drafts).Should(BeEmpty())
 						Ω(disco.GetSnapshot().BossGUID).ShouldNot(Equal("old-guid"))
 						Ω(disco.GetSnapshot().PlayerGUID).ShouldNot(Or(BeEmpty(), Equal("old-player-guid")))
 						Ω(fetch().BossGUID).Should(Equal(disco.GetSnapshot().BossGUID))
@@ -389,6 +411,16 @@ var _ = Describe("SaturdayDisco", func() {
 						Ω(fetch().PlayerGUID).Should(Equal(guid))
 						Ω(disco.GetSnapshot().BossGUID).Should(Equal("existing-guid"))
 						Ω(disco.GetSnapshot()).Should(And(HaveState(StateInviteSent), HavePoll(true), HaveCount(2)))
+					})
+
+					It("has no drafts, and can take one", func() {
+						boot()
+						Ω(disco.GetSnapshot().Drafts).Should(BeEmpty())
+						Ω(dash(DashboardCommand{CommandType: DashboardBadger})).Should(Succeed())
+						Ω(le()).Should(HaveText(HavePrefix("📣 Last call!\n")))
+
+						setMessage(EmailBadger, "Hurry")
+						Ω(fetch().Drafts).Should(Equal(Drafts{EmailBadger: {Message: "Hurry"}}))
 					})
 				})
 
@@ -940,7 +972,8 @@ var _ = Describe("SaturdayDisco", func() {
 
 				Describe("running a poll", func() {
 					It("sends the invitation to the list right away, with the boss' message on top, and starts the poll", func() {
-						startPoll("Lets **GO!**")
+						setMessage(EmailInvitation, "Lets **GO!**")
+						startPoll()
 						Ω(le()).Should(HaveSubject("Saturday Bible Park Frisbee " + gameDate + testConfig.NewTime))
 						Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
 						Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
@@ -1072,7 +1105,8 @@ var _ = Describe("SaturdayDisco", func() {
 						func(prepare func(), poll bool) {
 							prepare()
 							outbox.Clear()
-							Ω(dash(DashboardCommand{CommandType: DashboardGameOn, Message: "LETS **GO**"})).Should(Succeed())
+							setMessage(EmailGameOn, "LETS **GO**")
+							Ω(dash(DashboardCommand{CommandType: DashboardGameOn})).Should(Succeed())
 							Ω(disco.GetSnapshot()).Should(HaveState(StateGameOnSent))
 							Ω(outbox.Emails()).Should(HaveLen(1))
 							Ω(le()).Should(HaveSubject("GAME ON THIS SATURDAY! " + gameDate + testConfig.NewTime))
@@ -1102,7 +1136,8 @@ var _ = Describe("SaturdayDisco", func() {
 						func(prepare func(), poll bool) {
 							prepare()
 							outbox.Clear()
-							Ω(dash(DashboardCommand{CommandType: DashboardNoGame, Message: "TOO MUCH **SNOW**"})).Should(Succeed())
+							setMessage(EmailNoGame, "TOO MUCH **SNOW**")
+							Ω(dash(DashboardCommand{CommandType: DashboardNoGame})).Should(Succeed())
 							Ω(disco.GetSnapshot()).Should(HaveState(StateNoGameSent))
 							Ω(outbox.Emails()).Should(HaveLen(1))
 							Ω(le()).Should(HaveSubject("No Saturday Game This Week " + gameDate))
@@ -1237,7 +1272,10 @@ var _ = Describe("SaturdayDisco", func() {
 
 					badger := func() error {
 						GinkgoHelper()
-						return dash(DashboardCommand{CommandType: DashboardBadger, Message: message})
+						if err := saveDraft(EmailBadger, scoreboard.Draft{Message: message}); err != nil {
+							return err
+						}
+						return dash(DashboardCommand{CommandType: DashboardBadger})
 					}
 
 					It("offers one-tap sign-up links, and still takes replies", func() {
@@ -1394,7 +1432,7 @@ var _ = Describe("SaturdayDisco", func() {
 					It("tells the boss they're too late when the ask timed out and was sent on its own", func() {
 						fire(StateGameOnSent)
 						outbox.Clear()
-						err := ask(DashboardApprove, StateRequestedGameOnApproval, "")
+						err := ask(DashboardApprove, StateRequestedGameOnApproval)
 						Ω(err).Should(MatchError(ContainSubstring("out of date")))
 						Ω(err).Should(MatchError(ContainSubstring(string(StateGameOnSent))))
 						Ω(disco.GetSnapshot()).Should(HaveState(StateGameOnSent))
@@ -1404,7 +1442,7 @@ var _ = Describe("SaturdayDisco", func() {
 					It("refuses an answer when disco isn't waiting on anything, even if the page's state is right", func() {
 						fire(StateGameOnSent)
 						outbox.Clear()
-						err := ask(DashboardApprove, StateGameOnSent, "")
+						err := ask(DashboardApprove, StateGameOnSent)
 						Ω(err).Should(MatchError(ContainSubstring("isn't waiting on you")))
 						Ω(outbox.Emails()).Should(BeEmpty())
 					})
@@ -1543,7 +1581,7 @@ var _ = Describe("SaturdayDisco", func() {
 						Ω(approvalRequest).Should(HaveText(ContainSubstring("I'll check for quorum again " + fridayCall().Format("Monday 1/2 3:04pm"))))
 						Ω(approvalRequest).Should(HaveText(ContainSubstring("Subject: Last Call! " + gameDate + testConfig.NewTime)))
 						Ω(approvalRequest).Should(HaveText(ContainSubstring("We need 1 more player\n")))
-						expectEmbedded(approvalRequest, disco.TemplateData().Previews()["badger"])
+						expectEmbedded(approvalRequest, disco.TemplateData().Previews()[EmailBadger])
 						Ω(approvalRequest).Should(HaveText(Not(ContainSubstring("/approve"))))
 						Ω(approvalRequest).Should(HaveText(ContainSubstring("Current State: invite sent")))
 						Ω(approvalRequest).Should(HaveText(ContainSubstring("Next Event on: " + fridayCall().Format("Monday 1/2 3:04pm"))))
@@ -1659,7 +1697,7 @@ var _ = Describe("SaturdayDisco", func() {
 						Ω(approvalRequest).Should(HaveText(ContainSubstring("Subject: No Saturday Game This Week " + gameDate)))
 						Ω(approvalRequest).Should(HaveText(ContainSubstring("🎉 GAME ON!\nSaturday " + gameDate)))
 						Ω(approvalRequest).Should(HaveText(ContainSubstring("😕 No game\nSaturday " + gameDate)))
-						expectEmbedded(approvalRequest, disco.TemplateData().Previews()["gameOn"], disco.TemplateData().Previews()["noGame"])
+						expectEmbedded(approvalRequest, disco.TemplateData().Previews()[EmailGameOn], disco.TemplateData().Previews()[EmailNoGame])
 						Ω(approvalRequest).Should(HaveText(Not(ContainSubstring("/approve"))))
 						Ω(approvalRequest).Should(HaveText(ContainSubstring("Total Count: 8")))
 						Ω(approvalRequest).Should(HaveText(ContainSubstring("Has Quorum: true")))
@@ -1679,7 +1717,7 @@ var _ = Describe("SaturdayDisco", func() {
 							Ω(le()).Should(HaveHTML(ContainSubstring("<b>8 players 🎉</b>")))
 
 							By("refusing the boss' late answer")
-							Ω(ask(DashboardApprove, StateRequestedGameOnApproval, "")).Should(MatchError(ContainSubstring("out of date")))
+							Ω(ask(DashboardApprove, StateRequestedGameOnApproval)).Should(MatchError(ContainSubstring("out of date")))
 							Ω(disco.GetSnapshot()).Should(HaveState(StateGameOnSent))
 
 							By("sending the reminder with counts on Saturday morning")
@@ -1702,7 +1740,7 @@ var _ = Describe("SaturdayDisco", func() {
 					Context("if the boss approves", func() {
 						It("sends the game-on email immediately, with counts, then the reminder", func() {
 							outbox.Clear()
-							Ω(ask(DashboardApprove, StateRequestedGameOnApproval, "")).Should(Succeed())
+							Ω(ask(DashboardApprove, StateRequestedGameOnApproval)).Should(Succeed())
 							Ω(le()).Should(HaveSubject("GAME ON THIS SATURDAY! " + gameDate + testConfig.NewTime))
 							Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
 							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
@@ -1718,7 +1756,8 @@ var _ = Describe("SaturdayDisco", func() {
 
 						It("includes the boss' message", func() {
 							outbox.Clear()
-							Ω(ask(DashboardApprove, StateRequestedGameOnApproval, "We have a **solid** group this week!")).Should(Succeed())
+							setMessage(EmailGameOn, "We have a **solid** group this week!")
+							Ω(ask(DashboardApprove, StateRequestedGameOnApproval)).Should(Succeed())
 							Ω(le()).Should(HaveText(ContainSubstring("We have a solid group this week!")))
 							Ω(le()).Should(HaveText(ContainSubstring("8 players 🎉")))
 							Ω(le()).Should(HaveHTML(ContainSubstring("We have a <strong>solid</strong> group this week!")))
@@ -1740,7 +1779,8 @@ var _ = Describe("SaturdayDisco", func() {
 					Context("if the boss denies", func() {
 						BeforeEach(func() {
 							outbox.Clear()
-							Ω(ask(DashboardDeny, StateRequestedGameOnApproval, "We have the numbers but the **weather** has turned :(")).Should(Succeed())
+							setMessage(EmailNoGame, "We have the numbers but the **weather** has turned :(")
+							Ω(ask(DashboardDeny, StateRequestedGameOnApproval)).Should(Succeed())
 						})
 
 						It("sends the no-game email, with counts, and resets on Saturday at noon", func() {
@@ -1774,7 +1814,7 @@ var _ = Describe("SaturdayDisco", func() {
 						})
 
 						It("does not call game on when the boss approves; it asks about no game instead", func() {
-							Ω(ask(DashboardApprove, StateRequestedGameOnApproval, "")).Should(Succeed())
+							Ω(ask(DashboardApprove, StateRequestedGameOnApproval)).Should(Succeed())
 							Ω(disco.GetSnapshot()).Should(HaveState(StateRequestedNoGameApproval))
 							Ω(outbox.Emails()).Should(HaveLen(1))
 							Ω(le()).Should(HaveSubject("Can I call NO GAME?"))
@@ -1782,7 +1822,7 @@ var _ = Describe("SaturdayDisco", func() {
 						})
 
 						It("sends the no-game email when the boss denies", func() {
-							Ω(ask(DashboardDeny, StateRequestedGameOnApproval, "")).Should(Succeed())
+							Ω(ask(DashboardDeny, StateRequestedGameOnApproval)).Should(Succeed())
 							Ω(le()).Should(HaveSubject("No Saturday Game This Week " + gameDate))
 							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
 							Ω(le()).Should(HaveText(HavePrefix("😕 No game\nSaturday " + gameDate + "\n\nWe’ll try again next week!")))
@@ -1805,7 +1845,7 @@ var _ = Describe("SaturdayDisco", func() {
 					It("asks for permission to send the no-game email", func() {
 						Ω(approvalRequest).Should(BeSentTo(conf.BossEmail))
 						Ω(approvalRequest).Should(HaveSubject("Can I call NO GAME?"))
-						expectEmbedded(approvalRequest, disco.TemplateData().Previews()["noGame"])
+						expectEmbedded(approvalRequest, disco.TemplateData().Previews()[EmailNoGame])
 						Ω(approvalRequest).Should(HaveText(ContainSubstring(bossURL())))
 						Ω(approvalRequest).Should(HaveText(ContainSubstring("Subject: No Saturday Game This Week " + gameDate)))
 						Ω(approvalRequest).Should(HaveText(ContainSubstring("on my own " + in4Hours())))
@@ -1828,7 +1868,8 @@ var _ = Describe("SaturdayDisco", func() {
 
 					Context("if the boss approves", func() {
 						It("sends the no-game e-mail, with the boss' message on top", func() {
-							Ω(ask(DashboardApprove, StateRequestedNoGameApproval, "We did **not** manage to get to quorum.")).Should(Succeed())
+							setMessage(EmailNoGame, "We did **not** manage to get to quorum.")
+							Ω(ask(DashboardApprove, StateRequestedNoGameApproval)).Should(Succeed())
 							Ω(disco.GetSnapshot()).Should(HaveState(StateNoGameSent))
 							Ω(le()).Should(HaveSubject("No Saturday Game This Week " + gameDate))
 							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
@@ -1840,7 +1881,7 @@ var _ = Describe("SaturdayDisco", func() {
 					Context("if the boss denies", func() {
 						It("pauses, sending nothing", func() {
 							outbox.Clear()
-							Ω(ask(DashboardDeny, StateRequestedNoGameApproval, "")).Should(Succeed())
+							Ω(ask(DashboardDeny, StateRequestedNoGameApproval)).Should(Succeed())
 							Ω(disco.GetSnapshot()).Should(HaveState(StateAbort))
 							Ω(outbox.Emails()).Should(BeEmpty())
 						})
@@ -1875,7 +1916,7 @@ var _ = Describe("SaturdayDisco", func() {
 						for _, command := range []DashboardCommandType{DashboardApprove, DashboardDeny} {
 							command := command
 							It("sends the game-on approval request instead when the boss answers with "+string(command), func() {
-								Ω(ask(command, StateRequestedNoGameApproval, "")).Should(Succeed())
+								Ω(ask(command, StateRequestedNoGameApproval)).Should(Succeed())
 								Ω(disco.GetSnapshot()).Should(HaveState(StateRequestedGameOnApproval))
 								Ω(outbox.Emails()).Should(HaveLen(1))
 								Ω(le()).Should(HaveSubject("Can I call GAME ON?"))
@@ -1959,6 +2000,207 @@ var _ = Describe("SaturdayDisco", func() {
 				Entry(nil, "Jane&copy; <jane@secret.com>", "Jane&Copy;"),
 			)
 
+			Describe("customizing the week's emails", func() {
+				turkey := scoreboard.Draft{
+					Emoji:    "🦃",
+					Headline: "Burn off the turkey",
+					Message:  "Bring the **cousins**",
+					GIF:      scoreboard.GIF{URL: "https://media.example.com/turkey.gif", Alt: "a turkey dancing", Width: 480, Height: 270},
+				}
+				beCustomized := func() OmegaMatcher {
+					return And(
+						HaveText(HavePrefix("🦃 Burn off the turkey\n")),
+						HaveText(ContainSubstring("[a turkey dancing]\n\nBring the cousins\n")),
+						HaveHTML(ContainSubstring("Bring the <strong>cousins</strong>")),
+						HaveHTML(ContainSubstring(`<img src="https://media.example.com/turkey.gif" alt="a turkey dancing"`)),
+					)
+				}
+				beStandard := func(prefix string) OmegaMatcher {
+					return And(HaveText(HavePrefix(prefix)), HaveText(Not(ContainSubstring("turkey"))), HaveHTML(Not(ContainSubstring("turkey"))))
+				}
+				toAsk := func(count int, state SaturdayDiscoState) {
+					startPoll()
+					setCount(playerEmail, count)
+					fire(StateAwaitingCall)
+					fire(state)
+				}
+
+				It("saves a trimmed draft without sending anything or moving the week on, and leaves the other emails alone", func() {
+					before := disco.GetSnapshot()
+					Ω(before.Drafts).Should(BeEmpty())
+					Ω(saveDraft(EmailGameOn, scoreboard.Draft{Emoji: " 🦃 ", Headline: "  Turkey\n", Message: "\n hi "})).Should(Succeed())
+					after := disco.GetSnapshot()
+					Ω(after.Drafts).Should(Equal(Drafts{EmailGameOn: {Emoji: "🦃", Headline: "Turkey", Message: "hi"}}))
+					Ω(outbox.Emails()).Should(BeEmpty())
+					Ω(after.State).Should(Equal(before.State))
+					Ω(after.NextEvent).Should(BeTemporally("==", before.NextEvent))
+				})
+
+				It("goes back to the standard email when an empty draft is saved", func() {
+					Ω(saveDraft(EmailGameOn, turkey)).Should(Succeed())
+					Ω(saveDraft(EmailNoGame, turkey)).Should(Succeed())
+					Ω(saveDraft(EmailGameOn, scoreboard.Draft{Headline: "  "})).Should(Succeed())
+					Ω(disco.GetSnapshot().Drafts).Should(Equal(Drafts{EmailNoGame: turkey}))
+					Ω(dash(DashboardCommand{CommandType: DashboardGameOn})).Should(Succeed())
+					Ω(le()).Should(beStandard("🎉 GAME ON!\n"))
+				})
+
+				It("refuses an unknown email or a draft that can't be sent, and keeps what was saved", func() {
+					Ω(saveDraft(EmailGameOn, turkey)).Should(Succeed())
+					Ω(saveDraft("floop", turkey)).Should(MatchError(`unknown email: "floop"`))
+					Ω(saveDraft("", turkey)).Should(MatchError(ContainSubstring("unknown email")))
+					Ω(saveDraft(EmailGameOn, scoreboard.Draft{Headline: strings.Repeat("x", 61)})).Should(MatchError(ContainSubstring("headline is too long")))
+					Ω(disco.GetSnapshot().Drafts).Should(Equal(Drafts{EmailGameOn: turkey}))
+				})
+
+				It("hands out snapshots that saving another draft doesn't change", func() {
+					Ω(saveDraft(EmailGameOn, turkey)).Should(Succeed())
+					snapshot := disco.GetSnapshot()
+					Ω(saveDraft(EmailNoGame, turkey)).Should(Succeed())
+					Ω(snapshot.Drafts).Should(HaveLen(1))
+				})
+
+				It("uses the invitation's draft when a poll runs", func() {
+					Ω(saveDraft(EmailInvitation, turkey)).Should(Succeed())
+					startPoll()
+					Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+					Ω(le()).Should(HaveSubject("Saturday Bible Park Frisbee " + gameDate + testConfig.NewTime))
+					Ω(le()).Should(beCustomized())
+				})
+
+				It("uses the badger's draft in the nudge to the boss and in every badger", func() {
+					Ω(saveDraft(EmailBadger, turkey)).Should(Succeed())
+					startPoll()
+					Ω(le()).Should(beStandard("🥏 Who’s in?\n"))
+					outbox.Clear()
+					fire(StateAwaitingCall)
+					Ω(le()).Should(BeSentTo(conf.BossEmail))
+					expectEmbedded(le(), disco.TemplateData().Previews()[EmailBadger])
+					Ω(le()).Should(HaveHTML(ContainSubstring("Burn off the turkey")))
+					for range 2 {
+						outbox.Clear()
+						Ω(dash(DashboardCommand{CommandType: DashboardBadger})).Should(Succeed())
+						Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+						Ω(le()).Should(beCustomized())
+					}
+				})
+
+				DescribeTable("uses the draft for game on now and no game now",
+					func(command DashboardCommandType, email EmailName) {
+						Ω(saveDraft(email, turkey)).Should(Succeed())
+						Ω(dash(DashboardCommand{CommandType: command})).Should(Succeed())
+						Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+						Ω(le()).Should(beCustomized())
+					},
+					Entry("game on", DashboardGameOn, EmailGameOn),
+					Entry("no game", DashboardNoGame, EmailNoGame),
+				)
+
+				It("uses the drafts for the emails Disco sends on its own on Friday and Saturday, then forgets them for the new week", func() {
+					Ω(saveDraft(EmailGameOn, turkey)).Should(Succeed())
+					reminder := turkey
+					reminder.Message = "Bring the **cousins** today"
+					Ω(saveDraft(EmailReminder, reminder)).Should(Succeed())
+					fire(StatePlanSent)
+					outbox.Clear()
+
+					fire(StateGameOnSent)
+					Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
+					Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+					Ω(le()).Should(beCustomized())
+					Ω(le()).Should(HaveNoCounts())
+
+					fire(StateReminderSent)
+					Ω(clock.Time()).Should(BeOn(time.Saturday, 6, testConfig.Offset))
+					Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+					Ω(le()).Should(HaveSubject("Reminder: GAME ON TODAY! " + gameDate + testConfig.NewTime))
+					Ω(le()).Should(HaveText(And(HavePrefix("🦃 Burn off the turkey\n"), ContainSubstring("Bring the cousins today\n"))))
+
+					fire(StatePending)
+					Ω(disco.GetSnapshot().Drafts).Should(BeEmpty())
+					fire(StatePlanSent)
+					fire(StateGameOnSent)
+					Ω(le()).Should(beStandard("🎉 GAME ON!\n"))
+				})
+
+				It("previews both drafts when it asks to call game on, and uses them for either answer or none", func() {
+					Ω(saveDraft(EmailGameOn, turkey)).Should(Succeed())
+					noGame := turkey
+					noGame.Headline = "Too much turkey"
+					Ω(saveDraft(EmailNoGame, noGame)).Should(Succeed())
+					toAsk(8, StateRequestedGameOnApproval)
+					Ω(le()).Should(BeSentTo(conf.BossEmail))
+					Ω(le()).Should(HaveHTML(And(ContainSubstring("Burn off the turkey"), ContainSubstring("Too much turkey"))))
+					expectEmbedded(le(), disco.TemplateData().Previews()[EmailGameOn], disco.TemplateData().Previews()[EmailNoGame])
+
+					fire(StateGameOnSent)
+					Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+					Ω(le()).Should(beCustomized())
+				})
+
+				DescribeTable("uses the draft of the email an answer sends",
+					func(count int, state SaturdayDiscoState, answer DashboardCommandType, email EmailName) {
+						Ω(saveDraft(email, turkey)).Should(Succeed())
+						toAsk(count, state)
+						outbox.Clear()
+						Ω(ask(answer, state)).Should(Succeed())
+						Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+						Ω(le()).Should(beCustomized())
+					},
+					Entry("approving game on", 8, StateRequestedGameOnApproval, DashboardApprove, EmailGameOn),
+					Entry("denying game on", 8, StateRequestedGameOnApproval, DashboardDeny, EmailNoGame),
+					Entry("approving no game", 7, StateRequestedNoGameApproval, DashboardApprove, EmailNoGame),
+				)
+
+				It("previews the draft when it asks to call no game, and uses it when the boss doesn't answer", func() {
+					Ω(saveDraft(EmailNoGame, turkey)).Should(Succeed())
+					toAsk(7, StateRequestedNoGameApproval)
+					Ω(le()).Should(BeSentTo(conf.BossEmail))
+					Ω(le()).Should(HaveHTML(ContainSubstring("Burn off the turkey")))
+					expectEmbedded(le(), disco.TemplateData().Previews()[EmailNoGame])
+					fire(StateNoGameSent)
+					Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+					Ω(le()).Should(beCustomized())
+				})
+
+				It("forgets the drafts when the boss resets the week", func() {
+					Ω(saveDraft(EmailGameOn, turkey)).Should(Succeed())
+					Ω(dash(DashboardCommand{CommandType: DashboardReset})).Should(Succeed())
+					Ω(disco.GetSnapshot().Drafts).Should(BeEmpty())
+				})
+
+				It("previews a draft over the standard email, ignoring and keeping the saved one", func() {
+					Ω(saveDraft(EmailGameOn, turkey)).Should(Succeed())
+					preview, err := disco.TemplateData().PreviewDraft(EmailGameOn, scoreboard.Draft{Headline: " Only this "})
+					Ω(err).ShouldNot(HaveOccurred())
+					Ω(preview.Subject).Should(Equal("GAME ON THIS SATURDAY! " + gameDate + testConfig.NewTime))
+					Ω(preview.HTML).Should(And(ContainSubstring(">Only this<"), ContainSubstring("🎉"), Not(ContainSubstring("turkey"))))
+					Ω(disco.GetSnapshot().Drafts).Should(Equal(Drafts{EmailGameOn: turkey}))
+
+					_, err = disco.TemplateData().PreviewDraft("floop", turkey)
+					Ω(err).Should(MatchError(ContainSubstring("unknown email")))
+					_, err = disco.TemplateData().PreviewDraft(EmailGameOn, scoreboard.Draft{GIF: scoreboard.GIF{URL: "http://example.com/x.gif"}})
+					Ω(err).Should(MatchError(ContainSubstring("https://")))
+				})
+
+				It("tells the page about every email, with its standard look, and what is saved", func() {
+					Ω(saveDraft(EmailGameOn, turkey)).Should(Succeed())
+					var data struct {
+						Emails []map[string]string
+						Drafts Drafts
+					}
+					Ω(json.Unmarshal([]byte(disco.TemplateData().JSONForBoss()), &data)).Should(Succeed())
+					Ω(data.Emails).Should(HaveExactElements(
+						Equal(map[string]string{"name": "invitation", "label": "Invitation", "emoji": "🥏", "headline": "Who’s in?"}),
+						Equal(map[string]string{"name": "badger", "label": "Badger", "emoji": "📣", "headline": "Last call!"}),
+						Equal(map[string]string{"name": "game_on", "label": "Game on", "emoji": "🎉", "headline": "GAME ON!"}),
+						Equal(map[string]string{"name": "no_game", "label": "No game", "emoji": "😕", "headline": "No game"}),
+						Equal(map[string]string{"name": "reminder", "label": "Reminder", "emoji": "🥏", "headline": "Game on TODAY!"}),
+					))
+					Ω(data.Drafts).Should(Equal(Drafts{EmailGameOn: turkey}))
+				})
+			})
+
 			Describe("what the boss sees", func() {
 				bossJSON := func() map[string]any {
 					GinkgoHelper()
@@ -1989,13 +2231,13 @@ var _ = Describe("SaturdayDisco", func() {
 
 					previews := data["previews"].(map[string]any)
 					Ω(previews).Should(HaveKey("invitation"))
-					Ω(previews).Should(HaveKey("gameOn"))
-					Ω(previews).Should(HaveKey("noGame"))
+					Ω(previews).Should(HaveKey("game_on"))
+					Ω(previews).Should(HaveKey("no_game"))
 					Ω(previews).ShouldNot(HaveKey("badger"))
 					Ω(previews["invitation"]).Should(HaveKeyWithValue("subject", "Saturday Bible Park Frisbee "+gameDate+testConfig.NewTime))
-					Ω(previews["gameOn"]).Should(HaveKeyWithValue("subject", "GAME ON THIS SATURDAY! "+gameDate+testConfig.NewTime))
-					Ω(previews["gameOn"]).Should(HaveKeyWithValue("html", And(ContainSubstring("GAME ON!"), Not(MatchRegexp(`(?i)\d players?|signed up`)))))
-					Ω(previews["noGame"]).Should(HaveKeyWithValue("html", And(ContainSubstring("No game"), Not(MatchRegexp(`(?i)\d players?|signed up|missed your reply`)))))
+					Ω(previews["game_on"]).Should(HaveKeyWithValue("subject", "GAME ON THIS SATURDAY! "+gameDate+testConfig.NewTime))
+					Ω(previews["game_on"]).Should(HaveKeyWithValue("html", And(ContainSubstring("GAME ON!"), Not(MatchRegexp(`(?i)\d players?|signed up`)))))
+					Ω(previews["no_game"]).Should(HaveKeyWithValue("html", And(ContainSubstring("No game"), Not(MatchRegexp(`(?i)\d players?|signed up|missed your reply`)))))
 				})
 
 				It("describes a poll week before the Thursday check, with previews that carry counts and each player's emails", func() {
@@ -2029,8 +2271,8 @@ var _ = Describe("SaturdayDisco", func() {
 					Ω(previews).ShouldNot(HaveKey("invitation"))
 					Ω(previews["badger"]).Should(HaveKeyWithValue("subject", "Last Call! "+gameDate+testConfig.NewTime))
 					Ω(previews["badger"]).Should(HaveKeyWithValue("html", ContainSubstring("player <b>(7)</b>")))
-					Ω(previews["noGame"]).Should(HaveKeyWithValue("html", And(ContainSubstring("<b>7 players</b>"), ContainSubstring("player <b>(7)</b>"))))
-					Ω(previews["gameOn"]).Should(HaveKeyWithValue("html", And(ContainSubstring("GAME ON!"), ContainSubstring("<b>7 players</b>"))))
+					Ω(previews["no_game"]).Should(HaveKeyWithValue("html", And(ContainSubstring("<b>7 players</b>"), ContainSubstring("player <b>(7)</b>"))))
+					Ω(previews["game_on"]).Should(HaveKeyWithValue("html", And(ContainSubstring("GAME ON!"), ContainSubstring("<b>7 players</b>"))))
 				})
 
 				It("describes the wait for the Friday call, and then the ask", func() {

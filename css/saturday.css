@@ -1,11 +1,17 @@
 @import url("./lunchtime.css");
+@import url("./email_editor.css");
 #content {
     min-width: 0;
     padding-bottom: 40px;
 }
 #page {
-    max-width: 760px;
+    max-width: 1120px;
     margin: 0 auto;
+}
+#page > :not(#emails-section) {
+    max-width: 760px;
+    margin-left: auto;
+    margin-right: auto;
 }
 textarea {
     font-family: inherit;
@@ -131,25 +137,22 @@ input[type="number"] {
     background-color: #fff;
     color: #333;
 }
-.preview {
-    max-width: 100%;
-    border: 1px solid #ccc;
-    border-radius: 8px;
-    padding: 10px;
-    margin: 6px 0;
-    background-color: #fff;
-    font-size: 0.9em;
-    overflow-wrap: anywhere;
+.email-sent {
+    margin: 8px 0;
 }
-.preview-subject {
-    font-weight: bold;
-    margin-bottom: 8px;
+.email-sent-summary {
+    display: flex;
+    flex-flow: row wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0 10px;
 }
-.preview-body {
-    display: block;
-    width: 100%;
-    height: 720px;
+.text-button {
+    background: none;
     border: 0;
+    color: #1c7a49;
+    text-decoration: underline;
+    padding: 10px 0;
 }
 #total {
     font-size: 1.2em;

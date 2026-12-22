@@ -8,6 +8,7 @@ import (
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
 	"github.com/onsi/disco/config"
+	"github.com/onsi/disco/giphy"
 	"github.com/onsi/disco/lunchtimedisco"
 	"github.com/onsi/disco/mail"
 	"github.com/onsi/disco/s3db"
@@ -17,6 +18,7 @@ import (
 type TemplateData struct {
 	Saturday           saturdaydisco.TemplateData
 	SaturdayPlayerJSON string
+	HasGIFSearch       bool
 	Lunchtime          lunchtimedisco.TemplateData
 	TurnstileSiteKey   string
 }
@@ -28,11 +30,13 @@ type Server struct {
 	config         config.Config
 	outbox         mail.OutboxInt
 	db             s3db.S3DBInt
+	gifs           giphy.ClientInt
 	saturdayDisco  *saturdaydisco.SaturdayDisco
 	lunchtimeDisco *lunchtimedisco.LunchtimeDisco
 }
 
-func NewServer(e *echo.Echo, logOutput io.Writer, rootPath string, conf config.Config, outbox mail.OutboxInt, db s3db.S3DBInt, saturdayDisco *saturdaydisco.SaturdayDisco, lunchtimeDisco *lunchtimedisco.LunchtimeDisco) *Server {
+// NewServer takes a nil gifs to go without GIF search.
+func NewServer(e *echo.Echo, logOutput io.Writer, rootPath string, conf config.Config, outbox mail.OutboxInt, db s3db.S3DBInt, gifs giphy.ClientInt, saturdayDisco *saturdaydisco.SaturdayDisco, lunchtimeDisco *lunchtimedisco.LunchtimeDisco) *Server {
 	return &Server{
 		e:              e,
 		logOutput:      logOutput,
@@ -40,6 +44,7 @@ func NewServer(e *echo.Echo, logOutput io.Writer, rootPath string, conf config.C
 		config:         conf,
 		outbox:         outbox,
 		db:             db,
+		gifs:           gifs,
 		saturdayDisco:  saturdayDisco,
 		lunchtimeDisco: lunchtimeDisco,
 	}
@@ -71,6 +76,8 @@ func (s *Server) RegisterRoutes() {
 	s.e.POST("/lunchtime/:guid", s.LunchtimeSubmit)
 	s.e.GET("/saturday/:guid", s.Saturday)
 	s.e.POST("/saturday/:guid", s.SaturdaySubmit)
+	s.e.POST("/saturday/:guid/preview", s.SaturdayPreview)
+	s.e.GET("/saturday/:guid/gifs", s.SaturdayGIFs)
 }
 
 func (s *Server) Healthz(c *echo.Context) error {

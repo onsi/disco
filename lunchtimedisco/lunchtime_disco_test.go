@@ -116,7 +116,7 @@ var _ = Describe("LunchtimeDisco", func() {
 		outbox.Clear() //clear out the welcome email
 
 		e := echo.New()
-		server.NewServer(e, GinkgoWriter, "../", conf, outbox, db, nil, disco).Configure()
+		server.NewServer(e, GinkgoWriter, "../", conf, outbox, db, nil, nil, disco).Configure()
 		app.Store(e)
 		DeferCleanup(func() { app.Store(nil) })
 

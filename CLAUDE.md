@@ -12,9 +12,11 @@ machines that invite players, count replies, and call game / no-game with the bo
   the weather emoji cache still talks to real S3 under `DEV/`.
 - `saturdaydisco/` — the Saturday game. The boss drives it from a weekly dashboard
   (`/saturday/:bossguid`) through the synchronous `HandleDashboardCommand`; players sign up on their
-  own page (`/saturday/:playerguid`). The poll is off by default; only in a poll week does an LLM
+  own page (`/saturday/:playerguid`). The boss can customize each list email on the dashboard: a saved
+  draft lasts for that week, and every send of that email uses it, the automatic ones included.
+  The poll is off by default; only in a poll week does an LLM
   interpret player replies into head counts (`interpreter.go`). Templates are `templates/*.tmpl.md` (markdown → HTML). The dashboard specs
-  (`saturday_dashboard_test.go`) drive a browser too (Biloba); the state-machine specs don't.
+  (`saturday_dashboard_test.go`, `saturday_emails_test.go`) drive a browser too (Biloba); the state-machine specs don't.
 - `lunchtimedisco/` — the weekday lunchtime game. Players pick game slots on a web page
   (`/lunchtime/:guid`); the boss drives it from a separate boss page (`/lunchtime/:bossguid`).
   Its spec suite drives a browser (Biloba).
@@ -25,6 +27,8 @@ machines that invite players, count replies, and call game / no-game with the bo
   SMTP) and `FakeOutbox`.
 - `scoreboard/` — the design of the list emails: one struct renders both the HTML and the plain text.
 - `weather/` — api.weather.gov forecasts plus an LLM-picked emoji per short forecast, cached in S3.
+- `giphy/` — GIPHY search for the email editor's GIF picker. With no `GIPHY_KEY` the picker only takes
+  a pasted address.
 - `askclaude/` — the LLM client: Claude Haiku (`claude-haiku-5-5`) via the Anthropic Go SDK, with
   structured outputs so callers always get schema-valid JSON. Haiku 5.5 rejects `temperature`; the
   schema is what pins the output shape.

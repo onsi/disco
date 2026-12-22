@@ -9,9 +9,11 @@ import (
 
 	clockpkg "github.com/onsi/disco/clock"
 	"github.com/onsi/disco/config"
+	"github.com/onsi/disco/giphy"
 	"github.com/onsi/disco/mail"
 	"github.com/onsi/disco/s3db"
 	"github.com/onsi/disco/saturdaydisco"
+	"github.com/onsi/disco/scoreboard"
 	"github.com/onsi/disco/server"
 	"github.com/onsi/disco/weather"
 )
@@ -24,6 +26,8 @@ type saturdayWeb struct {
 	interpreter *saturdaydisco.FakeInterpreter
 	forecaster  *weather.FakeForecaster
 	disco       *saturdaydisco.SaturdayDisco
+	gifs        *giphy.FakeClient
+	db          *s3db.FakeS3DB
 	echo        *echo.Echo
 }
 
@@ -43,7 +47,8 @@ func serveSaturdayDisco() *saturdayWeb {
 		clock:       clockpkg.NewFakeAlarmClock(),
 		interpreter: saturdaydisco.NewFakeInterpreter(),
 		forecaster:  weather.NewFakeForecaster(),
-		echo:        echo.New(),
+		gifs:        giphy.NewFakeClient(),
+		db:          s3db.NewFakeS3DB(),
 	}
 	web.forecaster.SetForecast(weather.Forecast{
 		Temperature:                72,
@@ -55,23 +60,32 @@ func serveSaturdayDisco() *saturdayWeb {
 	})
 	web.clock.SetTime(time.Date(2023, time.September, 24, 0, 0, 0, 0, clockpkg.Timezone))
 
-	db := s3db.NewFakeS3DB()
 	var err error
-	web.disco, err = saturdaydisco.NewSaturdayDisco(web.conf, GinkgoWriter, web.clock, web.outbox, web.interpreter, web.forecaster, db)
+	web.disco, err = saturdaydisco.NewSaturdayDisco(web.conf, GinkgoWriter, web.clock, web.outbox, web.interpreter, web.forecaster, web.db)
 	Ω(err).ShouldNot(HaveOccurred())
 	DeferCleanup(web.disco.Stop)
 	Ω(web.disco.GetSnapshot()).Should(HaveState(saturdaydisco.StatePending))
 	web.outbox.Clear() //clear out the welcome email
 
-	server.NewServer(web.echo, GinkgoWriter, "../", web.conf, web.outbox, db, web.disco, nil).Configure()
-	app.Store(web.echo)
+	web.serve(web.gifs)
 	DeferCleanup(func() { app.Store(nil) })
 	return web
+}
+
+func (web *saturdayWeb) serve(gifs giphy.ClientInt) {
+	web.echo = echo.New()
+	server.NewServer(web.echo, GinkgoWriter, "../", web.conf, web.outbox, web.db, gifs, web.disco, nil).Configure()
+	app.Store(web.echo)
 }
 
 func (web *saturdayWeb) dash(command saturdaydisco.DashboardCommand) {
 	GinkgoHelper()
 	Ω(web.disco.HandleDashboardCommand(command)).Should(Succeed())
+}
+
+func (web *saturdayWeb) saveDraft(email saturdaydisco.EmailName, draft scoreboard.Draft) {
+	GinkgoHelper()
+	web.dash(saturdaydisco.DashboardCommand{CommandType: saturdaydisco.DashboardSaveDraft, Email: email, Draft: draft})
 }
 
 func (web *saturdayWeb) startPoll() {

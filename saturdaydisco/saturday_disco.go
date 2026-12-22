@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"text/template"
 	"time"
@@ -113,6 +114,7 @@ type SaturdayDiscoSnapshot struct {
 	PlayerGUID        string             `json:"player_guid"`
 	Poll              bool               `json:"poll"`
 	LastBadgerAt      time.Time          `json:"last_badger_at"`
+	Drafts            Drafts             `json:"drafts"`
 }
 
 func (s SaturdayDiscoSnapshot) dup() SaturdayDiscoSnapshot {
@@ -125,6 +127,7 @@ func (s SaturdayDiscoSnapshot) dup() SaturdayDiscoSnapshot {
 		PlayerGUID:   s.PlayerGUID,
 		Poll:         s.Poll,
 		LastBadgerAt: s.LastBadgerAt,
+		Drafts:       maps.Clone(s.Drafts),
 
 		ProcessedEmailIDs: append(ProcessedEmailIDs{}, s.ProcessedEmailIDs...),
 	}
@@ -625,5 +628,6 @@ func (s *SaturdayDisco) reset() {
 	s.PlayerGUID = uuid.New().String()
 	s.Poll = false
 	s.LastBadgerAt = time.Time{}
+	s.Drafts = nil
 	s.transitionTo(StatePending)
 }

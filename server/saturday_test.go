@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/onsi/disco/clock"
 	"github.com/onsi/disco/config"
+	"github.com/onsi/disco/giphy"
 	"github.com/onsi/disco/mail"
 	"github.com/onsi/disco/s3db"
 	"github.com/onsi/disco/saturdaydisco"
@@ -27,6 +29,7 @@ var _ = Describe("The Saturday boss dashboard routes", func() {
 	var guid string
 	var conf config.Config
 	var db *s3db.FakeS3DB
+	var gifs *giphy.FakeClient
 
 	do := func(method, path, body string) *httptest.ResponseRecorder {
 		GinkgoHelper()
@@ -52,6 +55,7 @@ var _ = Describe("The Saturday boss dashboard routes", func() {
 		alarmClock.SetTime(time.Date(2023, time.September, 24, 0, 0, 0, 0, clock.Timezone))
 		outbox = mail.NewFakeOutbox()
 		db = s3db.NewFakeS3DB()
+		gifs = giphy.NewFakeClient()
 		var err error
 		disco, err = saturdaydisco.NewSaturdayDisco(conf, GinkgoWriter, alarmClock, outbox, saturdaydisco.NewFakeInterpreter(), weather.NewFakeForecaster(), db)
 		Ω(err).ShouldNot(HaveOccurred())
@@ -60,7 +64,7 @@ var _ = Describe("The Saturday boss dashboard routes", func() {
 		outbox.Clear()
 
 		e = echo.New()
-		NewServer(e, GinkgoWriter, "../", conf, outbox, db, disco, nil).Configure()
+		NewServer(e, GinkgoWriter, "../", conf, outbox, db, gifs, disco, nil).Configure()
 	})
 
 	Describe("GET /saturday/:guid", func() {
@@ -94,7 +98,8 @@ var _ = Describe("The Saturday boss dashboard routes", func() {
 		})
 
 		It("returns 200 with the fresh dashboard data when the command succeeds", func() {
-			rec := do(http.MethodPost, "/saturday/"+guid, `{"commandType": "run_poll", "message": "Come **play**"}`)
+			Ω(do(http.MethodPost, "/saturday/"+guid, `{"commandType": "save_draft", "email": "invitation", "draft": {"message": "Come **play**"}}`).Code).Should(Equal(http.StatusOK))
+			rec := do(http.MethodPost, "/saturday/"+guid, `{"commandType": "run_poll"}`)
 			Ω(rec.Code).Should(Equal(http.StatusOK))
 			Ω(rec.Header().Get("Content-Type")).Should(HavePrefix("application/json"))
 
@@ -128,6 +133,106 @@ var _ = Describe("The Saturday boss dashboard routes", func() {
 			Ω(rec.Code).Should(Equal(http.StatusOK))
 			Ω(rec.Body.String()).Should(ContainSubstring(guid))
 			Ω(do(http.MethodGet, "/saturday/"+guid, "").Code).Should(Equal(http.StatusOK))
+		})
+	})
+
+	Describe("POST /saturday/:guid/preview", func() {
+		It("renders the draft without saving or sending it", func() {
+			before, err := db.FetchObject(saturdaydisco.KEY)
+			Ω(err).ShouldNot(HaveOccurred())
+			rec := do(http.MethodPost, "/saturday/"+guid+"/preview", `{"email": "reminder", "draft": {"emoji": "🦃", "headline": "<Turkey>", "message": "Come **play**"}}`)
+			Ω(rec.Code).Should(Equal(http.StatusOK))
+			var preview map[string]string
+			Ω(json.Unmarshal(rec.Body.Bytes(), &preview)).Should(Succeed())
+			Ω(preview["subject"]).Should(Equal("Reminder: GAME ON TODAY! 9/30"))
+			Ω(preview["html"]).Should(And(ContainSubstring("🦃"), ContainSubstring("&lt;Turkey&gt;"), ContainSubstring("Come <strong>play</strong>")))
+
+			Ω(disco.GetSnapshot().Drafts).Should(BeEmpty())
+			Ω(db.FetchObject(saturdaydisco.KEY)).Should(Equal(before))
+			Ω(outbox.Emails()).Should(BeEmpty())
+		})
+
+		DescribeTable("refusing what can't be previewed",
+			func(body string, reason string) {
+				rec := do(http.MethodPost, "/saturday/"+guid+"/preview", body)
+				Ω(rec.Code).Should(Equal(http.StatusBadRequest))
+				Ω(rec.Body.String()).Should(ContainSubstring(reason))
+			},
+			Entry("an unknown email", `{"email": "floop", "draft": {}}`, `unknown email: "floop"`),
+			Entry("a bad draft", `{"email": "badger", "draft": {"gif": {"url": "nope"}}}`, "https://"),
+			Entry("a truncated body", `{"email": `, ""),
+		)
+
+		It("is refused on the players' link, and on any other", func() {
+			for _, other := range []string{disco.GetSnapshot().PlayerGUID, "not-the-guid"} {
+				rec := do(http.MethodPost, "/saturday/"+other+"/preview", `{"email": "badger", "draft": {}}`)
+				Ω(rec.Code).Should(Equal(http.StatusNotFound))
+				Ω(rec.Body.String()).Should(Equal("not found - check your inbox for the latest link"))
+			}
+		})
+	})
+
+	Describe("GET /saturday/:guid/gifs", func() {
+		turkey := giphy.GIF{
+			Alt:       "a turkey dancing",
+			Thumbnail: giphy.Image{URL: "https://media.example.com/small.gif", Width: 100, Height: 56},
+			Image:     giphy.Image{URL: "https://media.example.com/turkey.gif", Width: 480, Height: 270},
+		}
+
+		It("proxies the search", func() {
+			gifs.SetGIFs(turkey)
+			rec := do(http.MethodGet, "/saturday/"+guid+"/gifs?q=turkey+%26+pie", "")
+			Ω(rec.Code).Should(Equal(http.StatusOK))
+			var found []giphy.GIF
+			Ω(json.Unmarshal(rec.Body.Bytes(), &found)).Should(Succeed())
+			Ω(found).Should(Equal([]giphy.GIF{turkey}))
+			Ω(gifs.Queries()).Should(Equal([]string{"turkey & pie"}))
+		})
+
+		It("answers with an empty list when nothing is found", func() {
+			Ω(do(http.MethodGet, "/saturday/"+guid+"/gifs?q=zzz", "").Body.String()).Should(MatchJSON(`[]`))
+		})
+
+		It("explains the hourly limit and a failure, without passing on the details", func() {
+			gifs.SetError(giphy.ErrRateLimited)
+			rec := do(http.MethodGet, "/saturday/"+guid+"/gifs?q=turkey", "")
+			Ω(rec.Code).Should(Equal(http.StatusTooManyRequests))
+			Ω(rec.Body.String()).Should(ContainSubstring("Try again in an hour"))
+
+			gifs.SetError(errors.New("boom"))
+			rec = do(http.MethodGet, "/saturday/"+guid+"/gifs?q=turkey", "")
+			Ω(rec.Code).Should(Equal(http.StatusBadGateway))
+			Ω(rec.Body.String()).Should(ContainSubstring("isn't working right now"))
+			Ω(rec.Body.String()).ShouldNot(ContainSubstring("boom"))
+		})
+
+		It("doesn't spend a search on nothing", func() {
+			Ω(do(http.MethodGet, "/saturday/"+guid+"/gifs?q=+", "").Code).Should(Equal(http.StatusBadRequest))
+			Ω(gifs.Queries()).Should(BeEmpty())
+		})
+
+		It("is refused on the players' link, and on any other, without searching", func() {
+			for _, other := range []string{disco.GetSnapshot().PlayerGUID, "not-the-guid"} {
+				Ω(do(http.MethodGet, "/saturday/"+other+"/gifs?q=turkey", "").Code).Should(Equal(http.StatusNotFound))
+			}
+			Ω(gifs.Queries()).Should(BeEmpty())
+		})
+
+		It("is off when there is no client", func() {
+			conf.GiphyKey = "the-secret-key"
+			e = echo.New()
+			NewServer(e, GinkgoWriter, "../", conf, outbox, db, nil, disco, nil).Configure()
+			Ω(do(http.MethodGet, "/saturday/"+guid+"/gifs?q=turkey", "").Code).Should(Equal(http.StatusNotFound))
+			Ω(do(http.MethodGet, "/saturday/"+guid, "").Body.String()).Should(MatchRegexp(`HAS_GIF_SEARCH = +false\b`))
+		})
+
+		It("never sends the key to the page", func() {
+			conf.GiphyKey = "the-secret-key"
+			e = echo.New()
+			NewServer(e, GinkgoWriter, "../", conf, outbox, db, gifs, disco, nil).Configure()
+			body := do(http.MethodGet, "/saturday/"+guid, "").Body.String()
+			Ω(body).Should(MatchRegexp(`HAS_GIF_SEARCH = +true\b`))
+			Ω(body).ShouldNot(ContainSubstring("the-secret-key"))
 		})
 	})
 
@@ -232,7 +337,7 @@ var _ = Describe("The Saturday boss dashboard routes", func() {
 		It("marks the cookie Secure in production", func() {
 			conf.Env = "PROD"
 			e = echo.New()
-			NewServer(e, GinkgoWriter, "../", conf, outbox, s3db.NewFakeS3DB(), disco, nil).Configure()
+			NewServer(e, GinkgoWriter, "../", conf, outbox, s3db.NewFakeS3DB(), gifs, disco, nil).Configure()
 			Ω(signUp(janeJSON).Result().Cookies()[0].Secure).Should(BeTrue())
 		})
 
@@ -258,7 +363,7 @@ var _ = Describe("The Saturday boss dashboard routes", func() {
 
 		It("can't be used to give the boss' commands", func() {
 			before := disco.GetSnapshot()
-			for _, command := range []string{"reset", "game_on", "no_game", "pause", "badger", "run_poll"} {
+			for _, command := range []string{"reset", "game_on", "no_game", "pause", "badger", "run_poll", "save_draft"} {
 				Ω(signUp(`{"commandType": "` + command + `"}`).Code).Should(Equal(http.StatusBadRequest))
 			}
 			Ω(signUp(`{"commandType": "set_count", "emailAddress": "onsijoe@gmail.com", "count": 9}`).Code).Should(Equal(http.StatusConflict))

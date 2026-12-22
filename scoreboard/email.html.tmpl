@@ -7,6 +7,9 @@
 {{template "header" .}}
 {{- if .Forecast}}{{template "weather" .}}{{end}}
 <tr><td align="left" bgcolor="#fdfefd" style="background:#fdfefd;color:#26302b;{{template "font"}};padding:18px 18px 2px;border-radius:0 0 16px 16px">
+{{- if .GIF.URL}}
+<div style="padding-bottom:16px"><img src="{{.GIF.URL}}" alt="{{.GIF.Description}}" width="484" style="display:block;width:100%;max-width:484px;height:auto;border-radius:12px"></div>
+{{- end}}
 {{- if .MessageHTML}}
 <div style="color:#26302b;{{template "font"}};font-size:17px;line-height:25px;word-break:break-word">{{.MessageHTML}}</div>
 {{- end}}

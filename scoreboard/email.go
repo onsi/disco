@@ -46,6 +46,7 @@ type Email struct {
 	TimeChange string
 	// Forecast is nil to say nothing about the weather, and a zero Forecast to say there isn't one yet.
 	Forecast   *weather.Forecast
+	GIF        GIF
 	Message    mail.Markdown
 	Lede       string
 	Where      *Link
@@ -168,6 +169,7 @@ func (e Email) Text() string {
 		joinNonEmpty("\n", strings.TrimSpace(e.Emoji+" "+e.Headline), e.Tagline, e.whenText()),
 		e.timeChangeText(),
 		e.weatherText(),
+		e.GIF.text(),
 		e.messageText(),
 		e.Lede,
 		joinNonEmpty("\n", e.whereText(), e.bringText()),

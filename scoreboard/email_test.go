@@ -27,6 +27,13 @@ var _ = Describe("Email", func() {
 		Ω(strings.Join(strings.Fields(email.Text()), " ")).Should(matcher)
 	}
 
+	bothWithAlt := func(matcher OmegaMatcher) {
+		GinkgoHelper()
+		withAlt := regexp.MustCompile(`<img [^>]*alt="([^"]*)"[^>]*>`).ReplaceAllString(email.HTML(), "$1")
+		Ω(strings.Join(strings.Fields(stdlibhtml.UnescapeString(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(withAlt, " "))), " ")).Should(matcher)
+		Ω(strings.Join(strings.Fields(email.Text()), " ")).Should(matcher)
+	}
+
 	BeforeEach(func() {
 		start := time.Date(2026, time.December, 26, 10, 30, 0, 0, time.UTC)
 		email = Email{
@@ -100,13 +107,15 @@ sedenverultimate.net (https://www.sedenverultimate.net)`))
 
 	DescribeTable("each optional part is there, and is gone without leaving a trace",
 		func(part string, remove func()) {
-			both(ContainSubstring(part))
+			email.GIF = GIF{URL: "https://media.example.com/turkey.gif", Alt: "a turkey"}
+			bothWithAlt(ContainSubstring(part))
 			remove()
-			both(Not(ContainSubstring(part)))
+			bothWithAlt(Not(ContainSubstring(part)))
 		},
 		Entry("the tagline", "We need 3 more players", func() { email.Tagline = "" }),
 		Entry("the time", "10:30am", func() { email.Time = "" }),
 		Entry("the forecast", "Mostly Sunny", func() { email.Forecast = nil }),
+		Entry("the GIF", "a turkey", func() { email.GIF = GIF{} }),
 		Entry("the message", "Come play", func() { email.Message = "" }),
 		Entry("the lede", "It’ll be fun", func() { email.Lede = "" }),
 		Entry("the place", "James Bible Park", func() { email.Where = nil }),
@@ -177,6 +186,41 @@ sedenverultimate.net (https://www.sedenverultimate.net)`))
 			Ω(email.HTML()).ShouldNot(ContainSubstring("</td></tr></table>after"))
 			Ω(strings.Count(email.HTML(), "<div")).Should(Equal(strings.Count(email.HTML(), "</div>")))
 			Ω(strings.Count(email.HTML(), "<table")).Should(Equal(strings.Count(email.HTML(), "</table>")))
+		})
+	})
+
+	Describe("the GIF", func() {
+		BeforeEach(func() {
+			email.GIF = GIF{URL: "https://media.example.com/turkey.gif?a=1&b=2", Alt: "a turkey dancing", Width: 480, Height: 270}
+		})
+
+		It("fills the top of the white area, above the message, at a width every mail client understands", func() {
+			Ω(email.HTML()).Should(ContainSubstring(`<div style="padding-bottom:16px"><img src="https://media.example.com/turkey.gif?a=1&amp;b=2" alt="a turkey dancing" width="484" style="display:block;width:100%;max-width:484px;height:auto;border-radius:12px"></div>` + "\n<div"))
+			Ω(email.HTML()).Should(MatchRegexp(`(?s)padding:18px 18px 2px;[^>]*>\s*<div [^>]*><img .*Come <strong>play</strong>.*James Bible Park`))
+		})
+
+		It("is one line of plain text with no address in it", func() {
+			Ω(email.Text()).Should(ContainSubstring("8 mph\n\n[a turkey dancing]\n\nCome play\n\n"))
+			Ω(email.Text()).ShouldNot(ContainSubstring("media.example.com"))
+		})
+
+		It("says what it is when it has no description", func() {
+			email.GIF.Alt = ""
+			Ω(email.HTML()).Should(ContainSubstring(`alt="Animated GIF"`))
+			Ω(email.Text()).Should(ContainSubstring("\n[Animated GIF]\n"))
+		})
+
+		It("stands without a message", func() {
+			email.Message = ""
+			Ω(email.HTML()).Should(MatchRegexp(`<img [^>]*></div>\n<div [^>]*text-align:center;padding-bottom:16px">It’ll be fun`))
+			Ω(email.Text()).Should(ContainSubstring("[a turkey dancing]\n\nIt’ll be fun"))
+		})
+
+		It("escapes its fields, and won't run a script", func() {
+			email.GIF = GIF{URL: `https://x.com/"><i>`, Alt: `"><i>`}
+			Ω(email.HTML()).ShouldNot(ContainSubstring("<i>"))
+			email.GIF = GIF{URL: "javascript:alert(1)"}
+			Ω(email.HTML()).ShouldNot(ContainSubstring("javascript:"))
 		})
 	})
 

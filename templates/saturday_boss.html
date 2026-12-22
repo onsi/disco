@@ -9,7 +9,10 @@
     <title>🪩 Saturday Disco</title>
 
     {{ build "css/saturday.css" "style" }}
-    <script>window.DATA = JSON.parse({{ .Saturday.JSONForBoss }})</script>
+    <script>
+        window.DATA = JSON.parse({{ .Saturday.JSONForBoss }})
+        window.HAS_GIF_SEARCH = {{ .HasGIFSearch }}
+    </script>
 </head>
 
 <body>

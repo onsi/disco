@@ -13,6 +13,7 @@ import (
 	"github.com/onsi/disco/config"
 	"github.com/onsi/disco/mail"
 	. "github.com/onsi/disco/saturdaydisco"
+	"github.com/onsi/disco/scoreboard"
 	"github.com/onsi/disco/weather"
 )
 
@@ -49,11 +50,11 @@ var _ = Describe("The Saturday dashboard", func() {
 		Eventually(anchor).Should(b.Exist())
 	}
 
-	previewed := func(key string) *biloba.Biloba {
+	previewed := func(place string, email string) *biloba.Biloba {
 		GinkgoHelper()
-		b.Click("#toggle-preview-" + key)
-		Eventually("#preview-" + key + " iframe").Should(b.HaveAttribute("sandbox", ""))
-		return b.Frame(b.FrameMatching().WithURL("about:srcdoc").WithDOMElement(`table[role="presentation"]`))
+		b.Click("#toggle-preview-" + place)
+		Eventually("#preview-" + place + " iframe").Should(b.HaveAttribute("sandbox", ""))
+		return b.Frame(b.FrameMatching().WithURL("about:srcdoc").WithTitle("The " + email + " email").WithDOMElement(`table[role="presentation"]`))
 	}
 
 	row := func(address string) string {
@@ -146,14 +147,14 @@ var _ = Describe("The Saturday dashboard", func() {
 
 		Describe("running a poll", func() {
 			It("sends the invitation to the list with the message on top, turns the poll on, and redraws with players", func() {
+				web.saveDraft(EmailInvitation, scoreboard.Draft{Message: "Come **play**"})
 				openDashboard("#run-poll-section")
 
-				invitation := previewed("poll")
-				Eventually("body").Should(invitation.HaveInnerText(And(ContainSubstring("Who’s in?"), ContainSubstring("Saturday "+gameDate), ContainSubstring("Me +1"))))
+				invitation := previewed("poll", "Invitation")
+				Eventually("body").Should(invitation.HaveInnerText(And(ContainSubstring("Who’s in?"), ContainSubstring("Saturday "+gameDate), ContainSubstring("Come play"), ContainSubstring("Me +1"))))
 				Eventually(invitation.ByText("Who’s in?")).Should(invitation.HaveComputedStyle("font-size", "40px"))
 				Eventually("#preview-poll").Should(b.HaveInnerText(ContainSubstring("Subject: Saturday Bible Park Frisbee " + gameDate)))
 
-				b.SetValue("#poll-message", "Come **play**")
 				b.Click("#run-poll")
 
 				Eventually("#players-section").Should(b.Exist())
@@ -170,7 +171,7 @@ var _ = Describe("The Saturday dashboard", func() {
 
 			It("disables the actions while a request is in flight, then redraws from the response", func() {
 				openDashboard("#run-poll-section")
-				hold := b.HoldResponse(ContainSubstring("/saturday/"))
+				hold := b.HoldResponse(Equal(dashboardURL))
 
 				b.Click("#run-poll")
 				hold.Await()
@@ -189,12 +190,12 @@ var _ = Describe("The Saturday dashboard", func() {
 				openDashboard("#run-poll-section")
 				outbox.SetError(errors.New("smtp is down"))
 
-				b.SetValue("#poll-message", "Come play")
+				b.SetValue("#editor-message", "Come play")
 				b.Click("#run-poll")
 
 				Eventually("#error-text").Should(b.HaveInnerText(ContainSubstring("smtp is down")))
 				Eventually("#run-poll").Should(b.HaveProperty("disabled", false))
-				Eventually("#poll-message").Should(b.HaveValue("Come play"))
+				Eventually("#editor-message").Should(b.HaveValue("Come play"))
 				Eventually("#players-section").ShouldNot(b.Exist())
 				Eventually("#reload").ShouldNot(b.Exist())
 				Ω(disco.GetSnapshot()).Should(HaveState(StatePlanSent))
@@ -211,16 +212,15 @@ var _ = Describe("The Saturday dashboard", func() {
 
 		Describe("game on now", func() {
 			It("sends game on, with the message and without counts", func() {
+				web.saveDraft(EmailGameOn, scoreboard.Draft{Message: "See you **there**"})
 				openDashboard("#game-on-card")
 
-				gameOn := previewed("gameOn")
+				gameOn := previewed("game-on", "Game on")
 				Eventually("body").Should(gameOn.HaveInnerText(And(ContainSubstring("GAME ON!"), Not(MatchRegexp(`\d players?|signed up`)))))
 
-				b.SetValue("#game-on-message", "See you **there**")
 				b.Click("#game-on")
 
 				Eventually("#whats-next").Should(b.HaveInnerText(ContainSubstring("Game on is out")))
-				Eventually("#game-on-message").Should(b.HaveValue(""))
 				Ω(outbox.Emails()).Should(HaveLen(1))
 				Ω(le()).Should(HaveSubject("GAME ON THIS SATURDAY! " + gameDate))
 				Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
@@ -233,16 +233,15 @@ var _ = Describe("The Saturday dashboard", func() {
 
 		Describe("no game now", func() {
 			It("sends no game, with the message and without counts", func() {
+				web.saveDraft(EmailNoGame, scoreboard.Draft{Message: "Too **cold**"})
 				openDashboard("#no-game-card")
 
-				noGame := previewed("noGame")
+				noGame := previewed("no-game", "No game")
 				Eventually("body").Should(noGame.HaveInnerText(And(ContainSubstring("No game"), ContainSubstring("We’ll try again next week!"))))
 
-				b.SetValue("#no-game-message", "Too **cold**")
 				b.Click("#no-game")
 
 				Eventually("#whats-next").Should(b.HaveInnerText(ContainSubstring("No game is out")))
-				Eventually("#no-game-message").Should(b.HaveValue(""))
 				Ω(outbox.Emails()).Should(HaveLen(1))
 				Ω(le()).Should(HaveSubject("No Saturday Game This Week " + gameDate))
 				Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
@@ -370,9 +369,12 @@ var _ = Describe("The Saturday dashboard", func() {
 			name        string
 			enter       func()
 			whatsNext   string
-			previewKey  string
 			previewText string
 			previewBody string
+
+			approveSends      EmailName
+			approveSendsLabel string
+			denySends         EmailName
 
 			approveState   SaturdayDiscoState
 			approveSubject string
@@ -386,13 +388,15 @@ var _ = Describe("The Saturday dashboard", func() {
 		asks := []ask{
 			{
 				name: "game on", enter: func() { toGameOnAsk() },
-				whatsNext: "Waiting on you: call game on?", previewKey: "gameOn", previewText: "Subject: GAME ON THIS SATURDAY! " + gameDate, previewBody: "GAME ON!",
+				whatsNext: "Waiting on you: call game on?", previewText: "Subject: GAME ON THIS SATURDAY! " + gameDate, previewBody: "GAME ON!",
+				approveSends: EmailGameOn, approveSendsLabel: "Game on", denySends: EmailNoGame,
 				approveState: StateGameOnSent, approveSubject: "GAME ON THIS SATURDAY! " + gameDate, approveAfter: "Game on is out",
 				denyState: StateNoGameSent, denySubject: "No Saturday Game This Week " + gameDate, denyAfter: "No game is out",
 			},
 			{
 				name: "no game", enter: func() { toNoGameAsk() },
-				whatsNext: "Waiting on you: call no game?", previewKey: "noGame", previewText: "Subject: No Saturday Game This Week " + gameDate, previewBody: "We’ll try again next week!",
+				whatsNext: "Waiting on you: call no game?", previewText: "Subject: No Saturday Game This Week " + gameDate, previewBody: "We’ll try again next week!",
+				approveSends: EmailNoGame, approveSendsLabel: "No game",
 				approveState: StateNoGameSent, approveSubject: "No Saturday Game This Week " + gameDate, approveAfter: "No game is out",
 				denyState: StateAbort, denySubject: "", denyAfter: "Paused",
 			},
@@ -401,6 +405,11 @@ var _ = Describe("The Saturday dashboard", func() {
 		for _, tc := range asks {
 			Describe("at the "+tc.name+" ask", func() {
 				BeforeEach(func() {
+					message := scoreboard.Draft{Message: "From the **boss**"}
+					web.saveDraft(tc.approveSends, message)
+					if tc.denySends != "" {
+						web.saveDraft(tc.denySends, message)
+					}
 					tc.enter()
 					outbox.Clear()
 					openDashboard("#ask")
@@ -409,17 +418,16 @@ var _ = Describe("The Saturday dashboard", func() {
 				It("says what it is waiting on, and previews the email Approve sends", func() {
 					Eventually("#whats-next").Should(b.HaveInnerText(ContainSubstring(tc.whatsNext)))
 					Eventually("#delay-hours").Should(b.HaveValue("2"))
-					Eventually("#preview-ask").ShouldNot(b.Exist())
+					Eventually("#preview-approve").ShouldNot(b.Exist())
 
-					preview := previewed("ask")
+					preview := previewed("approve", tc.approveSendsLabel)
 					Eventually("body").Should(preview.HaveInnerText(ContainSubstring(tc.previewBody)))
-					Eventually("#preview-ask").Should(b.HaveInnerText(ContainSubstring(tc.previewText)))
-					b.Click("#toggle-preview-ask")
-					Eventually("#preview-ask").ShouldNot(b.Exist())
+					Eventually("#preview-approve").Should(b.HaveInnerText(ContainSubstring(tc.previewText)))
+					b.Click("#toggle-preview-approve")
+					Eventually("#preview-approve").ShouldNot(b.Exist())
 				})
 
 				It("approves, sending the list email with the boss' message on top", func() {
-					b.SetValue("#ask-message", "From the **boss**")
 					b.Click("#approve")
 
 					Eventually(disco.GetSnapshot).Should(HaveState(tc.approveState))
@@ -431,8 +439,18 @@ var _ = Describe("The Saturday dashboard", func() {
 					Ω(le()).Should(HaveHTML(ContainSubstring("From the <strong>boss</strong>")))
 				})
 
+				It("says what each answer sends", func() {
+					Eventually("#sends-approve").Should(b.HaveInnerText(ContainSubstring("Approve sends the " + tc.approveSendsLabel + " email: ✏️ customized")))
+					if tc.denySends == "" {
+						Eventually("#sends-deny").Should(b.HaveInnerText("Deny sends nothing and pauses Disco for the week."))
+						return
+					}
+					Eventually("#sends-deny").Should(b.HaveInnerText(ContainSubstring("Deny sends the No game email: ✏️ customized")))
+					deny := previewed("deny", "No game")
+					Eventually("body").Should(deny.HaveInnerText(And(ContainSubstring("We’ll try again next week!"), ContainSubstring("From the boss"))))
+				})
+
 				It("denies", func() {
-					b.SetValue("#ask-message", "From the **boss**")
 					b.Click("#deny")
 
 					Eventually(disco.GetSnapshot).Should(HaveState(tc.denyState))
@@ -481,23 +499,24 @@ var _ = Describe("The Saturday dashboard", func() {
 				openDashboard("#badger-section")
 				Eventually("#whats-next").Should(b.HaveInnerText(ContainSubstring("then ask you to call game on or no game")))
 				Eventually("#ask").ShouldNot(b.Exist())
+				Eventually("#badger-section").Should(b.HaveInnerText(And(ContainSubstring("Emails the list a last call for players."), Not(ContainSubstring("short")))))
 				Eventually("#last-badger").ShouldNot(b.Exist())
 				Eventually("#send-badger").Should(b.HaveProperty("disabled", false))
 			})
 
-			It("sends the badger to the list with the message on top, shows when it went, and clears the box", func() {
+			It("sends the badger to the list with the message on top, shows when it went, and keeps the message for the next one", func() {
+				web.saveDraft(EmailBadger, scoreboard.Draft{Message: "We need **you**"})
 				openDashboard("#badger-section")
 
-				badger := previewed("badger")
+				badger := previewed("badger", "Badger")
 				Eventually("body").Should(badger.HaveInnerText(And(ContainSubstring("Last call!"), ContainSubstring("We need 1 more player"), ContainSubstring("player (7)"))))
 				Eventually("#preview-badger").Should(b.HaveInnerText(ContainSubstring("Subject: Last Call! " + gameDate)))
 
-				b.SetValue("#badger-message", "We need **you**")
 				b.Click("#send-badger")
 
 				sent := clock.Time().In(clockpkg.Timezone).Format("Monday 1/2 3:04pm")
 				Eventually("#last-badger").Should(b.HaveInnerText("Last sent " + sent))
-				Eventually("#badger-message").Should(b.HaveValue(""))
+				Eventually("#sends-badger").Should(b.HaveInnerText(ContainSubstring("Sends the Badger email: ✏️ customized")))
 				Eventually("#send-badger").Should(b.HaveProperty("disabled", false))
 				Ω(outbox.Emails()).Should(HaveLen(1))
 				Ω(le()).Should(HaveSubject("Last Call! " + gameDate))
@@ -522,12 +541,14 @@ var _ = Describe("The Saturday dashboard", func() {
 				openDashboard("#badger-section")
 				outbox.SetError(errors.New("smtp is down"))
 
-				b.SetValue("#badger-message", "We need you")
+				b.Click("#edit-badger")
+				Eventually(`.editor-tab[data-email="badger"]`).Should(b.HaveAttribute("aria-pressed", "true"))
+				b.SetValue("#editor-message", "We need you")
 				b.Click("#send-badger")
 
 				Eventually("#error-text").Should(b.HaveInnerText(ContainSubstring("smtp is down")))
 				Eventually("#send-badger").Should(b.HaveProperty("disabled", false))
-				Eventually("#badger-message").Should(b.HaveValue("We need you"))
+				Eventually("#editor-message").Should(b.HaveValue("We need you"))
 				Eventually("#last-badger").ShouldNot(b.Exist())
 				Ω(disco.GetSnapshot().LastBadgerAt).Should(BeZero())
 			})
@@ -548,8 +569,6 @@ var _ = Describe("The Saturday dashboard", func() {
 			It("shows the out-of-date banner, sends nothing and leaves the page as it was", func() {
 				toGameOnAsk()
 				openDashboard("#approve")
-				b.SetValue("#ask-message", "Too late?")
-
 				By("letting the ask time out and be sent on its own, underneath the page")
 				web.fire(StateGameOnSent)
 				outbox.Clear()
@@ -560,9 +579,29 @@ var _ = Describe("The Saturday dashboard", func() {
 				Eventually("#reload").Should(b.Exist())
 				Eventually("#approve").Should(b.HaveProperty("disabled", false))
 				Eventually("#whats-next").Should(b.HaveInnerText(ContainSubstring("Waiting on you: call game on?")))
-				Eventually("#ask-message").Should(b.HaveValue("Too late?"))
 				Ω(outbox.Emails()).Should(BeEmpty())
 				Ω(disco.GetSnapshot()).Should(HaveState(StateGameOnSent))
+			})
+
+			It("saves unsaved changes, but doesn't turn the answer into an answer to a question the boss hasn't seen", func() {
+				toGameOnAsk()
+				openDashboard("#approve")
+				b.Click("#edit-approve")
+				Eventually(`.editor-tab[data-email="game_on"]`).Should(b.HaveAttribute("aria-pressed", "true"))
+				b.SetValue("#editor-message", "Too late?")
+
+				By("letting the ask become a no-game ask, underneath the page")
+				web.setCount(playerEmail, 7)
+				web.fire(StateRequestedNoGameApproval)
+				outbox.Clear()
+
+				b.Click("#approve")
+
+				Eventually("#error-text").Should(b.HaveInnerText(ContainSubstring("out of date")))
+				Eventually("#whats-next").Should(b.HaveInnerText(ContainSubstring("Waiting on you: call no game?")))
+				Eventually("#editor-message").Should(b.HaveValue("Too late?"))
+				Ω(outbox.Emails()).Should(BeEmpty())
+				Ω(disco.GetSnapshot()).Should(HaveState(StateRequestedNoGameApproval))
 			})
 		})
 	})

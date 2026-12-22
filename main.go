@@ -8,6 +8,7 @@ import (
 	"github.com/labstack/echo/v5"
 	"github.com/onsi/disco/clock"
 	"github.com/onsi/disco/config"
+	"github.com/onsi/disco/giphy"
 	"github.com/onsi/disco/lunchtimedisco"
 	"github.com/onsi/disco/mail"
 	"github.com/onsi/disco/s3db"
@@ -113,5 +114,10 @@ func main() {
 	)
 	say.ExitIfError("could not build Lunchtime Disco", err)
 
-	say.ExitIfError("server failed", server.NewServer(e, os.Stdout, "./", conf, outbox, db, saturdayDisco, lunchtimeDisco).Start())
+	var gifs giphy.ClientInt
+	if conf.GiphyKey != "" {
+		gifs = giphy.NewClient(conf.GiphyKey)
+	}
+
+	say.ExitIfError("server failed", server.NewServer(e, os.Stdout, "./", conf, outbox, db, gifs, saturdayDisco, lunchtimeDisco).Start())
 }

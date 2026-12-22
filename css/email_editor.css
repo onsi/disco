@@ -1,0 +1,259 @@
+.preview-body {
+    display: block;
+    width: 100%;
+    height: 720px;
+    border: 0;
+}
+.email-editor {
+    --panel: #eef4f0;
+    --muted: #5b655f;
+    --line: #c3cbc6;
+}
+.email-editor button {
+    min-height: 44px;
+}
+.editor-tabs {
+    display: flex;
+    flex-flow: row wrap;
+    gap: 6px;
+}
+.email-editor .editor-tab {
+    background-color: var(--panel);
+    color: #26302b;
+    border: 0;
+    border-radius: 10px;
+    font-weight: bold;
+    padding: 10px 12px;
+}
+.email-editor .editor-tab[aria-pressed="true"] {
+    background-color: var(--green);
+    color: white;
+}
+.unsaved-mark {
+    color: #c77700;
+}
+.editor-tab[aria-pressed="true"] .unsaved-mark {
+    color: #ffe14d;
+}
+.editor-columns {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+    margin-top: 16px;
+}
+@media screen and (min-width: 901px) {
+    .editor-columns {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 28px;
+        align-items: start;
+    }
+    #editor-preview {
+        position: sticky;
+        top: 10px;
+        margin: 0;
+    }
+    #editor-preview .preview-body {
+        height: clamp(720px, 100vh - 90px, 1100px);
+    }
+}
+.editor-heading {
+    display: flex;
+    flex-flow: row nowrap;
+    gap: 8px;
+}
+.editor-emoji {
+    flex: 0 0 76px;
+}
+.editor-headline {
+    flex: 1 1 0;
+    min-width: 0;
+}
+.editor-label {
+    display: block;
+    color: var(--muted);
+    font-size: 0.8em;
+    font-weight: bold;
+    text-transform: uppercase;
+}
+.email-editor input[type="text"] {
+    width: 100%;
+    min-height: 48px;
+    border-color: var(--line);
+    margin: 4px 0;
+}
+.email-editor #editor-emoji {
+    text-align: center;
+}
+.email-editor ::placeholder {
+    color: #767f7a;
+    opacity: 1;
+}
+.email-editor #editor-emoji::placeholder {
+    opacity: 0.45;
+}
+.emoji-row {
+    display: flex;
+    flex-flow: row wrap;
+    gap: 1px;
+}
+.email-editor .emoji-pick {
+    background: none;
+    border: 0;
+    font-size: 1.3em;
+    padding: 0;
+    width: 44px;
+}
+.email-editor .emoji-pick:hover {
+    background-color: var(--panel);
+}
+.editor-field {
+    margin-top: 14px;
+}
+.message-editor {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    margin: 4px 0;
+    overflow: hidden;
+}
+.message-editor:focus-within {
+    border-color: var(--green);
+}
+.toolbar {
+    display: flex;
+    flex-flow: row wrap;
+}
+.toolbar, .message-editor .emoji-row {
+    border-bottom: 1px solid #dfe5e1;
+}
+.email-editor .tool {
+    background: none;
+    border: 0;
+    border-radius: 0;
+    color: #26302b;
+    min-width: 44px;
+}
+.email-editor .tool:hover, .email-editor .tool[aria-expanded="true"] {
+    background-color: var(--panel);
+}
+.email-editor textarea {
+    display: block;
+    width: 100%;
+    border: 0;
+    border-radius: 0;
+    margin: 0;
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: 16px;
+    line-height: 1.5;
+    outline: none;
+    resize: vertical;
+}
+.email-editor .quiet {
+    background-color: var(--panel);
+    color: #26302b;
+}
+.email-editor .quiet:disabled {
+    color: #8b948f;
+}
+.chosen-gif {
+    display: flex;
+    flex-flow: row nowrap;
+    align-items: center;
+    gap: 12px;
+    margin: 6px 0;
+}
+.chosen-gif img {
+    display: block;
+    width: 120px;
+    max-height: 120px;
+    object-fit: contain;
+    border-radius: 8px;
+    background-color: var(--panel);
+}
+.chosen-gif-details {
+    min-width: 0;
+}
+.chosen-gif-alt {
+    color: var(--muted);
+    font-size: 0.85em;
+    overflow-wrap: anywhere;
+    margin-bottom: 4px;
+}
+.gif-form {
+    display: flex;
+    flex-flow: row nowrap;
+    align-items: center;
+    gap: 8px;
+}
+.email-editor .gif-form input {
+    flex: 1 1 0;
+    min-width: 0;
+}
+.giphy-mark {
+    display: inline-block;
+    margin: 4px 0;
+}
+.giphy-mark img {
+    display: block;
+}
+.gif-results {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    margin: 6px 0 10px;
+}
+.email-editor .gif-result {
+    background-color: var(--panel);
+    border: 0;
+    outline-offset: 0;
+    padding: 0;
+    height: 96px;
+    overflow: hidden;
+}
+.email-editor .gif-result[aria-pressed="true"] {
+    outline: 4px solid var(--green);
+}
+.gif-result img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+.editor-hint {
+    color: var(--muted);
+    font-size: 0.85em;
+}
+.editor-error {
+    color: var(--red);
+    font-weight: bold;
+    margin: 4px 0 8px;
+}
+.editor-actions {
+    display: flex;
+    flex-flow: row nowrap;
+    gap: 10px;
+    margin-top: 18px;
+}
+.editor-actions button {
+    flex: 1 1 0;
+    padding: 10px 6px;
+    font-weight: bold;
+}
+#editor-status {
+    font-size: 0.9em;
+    font-weight: bold;
+    margin-top: 8px;
+}
+.preview {
+    max-width: 100%;
+    border: 1px solid #ccc;
+    border-radius: 8px;
+    padding: 10px;
+    margin: 6px 0;
+    background-color: #fff;
+    font-size: 0.9em;
+    overflow-wrap: anywhere;
+}
+.preview-subject {
+    font-weight: bold;
+    margin-bottom: 8px;
+}

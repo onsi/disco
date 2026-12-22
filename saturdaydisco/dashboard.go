@@ -9,6 +9,7 @@ import (
 
 	"github.com/onsi/disco/clock"
 	"github.com/onsi/disco/mail"
+	"github.com/onsi/disco/scoreboard"
 )
 
 type DashboardCommandType string
@@ -24,16 +25,19 @@ const (
 	DashboardReset    DashboardCommandType = "reset"
 	DashboardSetCount DashboardCommandType = "set_count"
 	DashboardBadger   DashboardCommandType = "badger"
+
+	DashboardSaveDraft DashboardCommandType = "save_draft"
 )
 
 type DashboardCommand struct {
 	CommandType DashboardCommandType `json:"commandType"`
 	// State is the state the page was showing when the boss answered an ask.
 	State        SaturdayDiscoState `json:"state"`
-	Message      string             `json:"message"`
 	Hours        int                `json:"hours"`
 	EmailAddress mail.EmailAddress  `json:"emailAddress"`
 	Count        int                `json:"count"`
+	Email        EmailName          `json:"email"`
+	Draft        scoreboard.Draft   `json:"draft"`
 }
 
 // HandleDashboardCommand runs the command on the actor and returns its verdict: a refused command changes nothing.
@@ -58,15 +62,14 @@ func (s SaturdayDiscoSnapshot) badgerAllowed() bool {
 }
 
 func (s *SaturdayDisco) handleDashboardCommand(command DashboardCommand) error {
-	message := strings.TrimSpace(command.Message)
 	switch command.CommandType {
 	case DashboardRunPoll:
-		return s.runPoll(message)
+		return s.runPoll()
 	case DashboardApprove, DashboardDeny:
 		if err := s.checkAsk(command.State); err != nil {
 			return err
 		}
-		return s.answerAsk(command.CommandType == DashboardApprove, message)
+		return s.answerAsk(command.CommandType == DashboardApprove)
 	case DashboardDelay:
 		if err := s.checkAsk(command.State); err != nil {
 			return err
@@ -80,10 +83,10 @@ func (s *SaturdayDisco) handleDashboardCommand(command DashboardCommand) error {
 		return nil
 	case DashboardGameOn:
 		s.logi(1, "{{green}}boss has asked me to send game-on{{/}}")
-		return s.sendEmail(s.emailForList(s.emailData().WithMessage("%s", message).gameOnEmail()), StateGameOnSent, nil)
+		return s.sendEmail(s.emailForList(s.emailData().gameOnEmail()), StateGameOnSent, nil)
 	case DashboardNoGame:
 		s.logi(1, "{{red}}boss has asked me to send no-game{{/}}")
-		return s.sendEmail(s.emailForList(s.emailData().WithMessage("%s", message).noGameEmail()), StateNoGameSent, nil)
+		return s.sendEmail(s.emailForList(s.emailData().noGameEmail()), StateNoGameSent, nil)
 	case DashboardBadger:
 		if !s.Poll {
 			return errors.New("there is no poll this week, so there is no one to badger")
@@ -92,11 +95,13 @@ func (s *SaturdayDisco) handleDashboardCommand(command DashboardCommand) error {
 			return fmt.Errorf("it's too late to badger the list (state: %s)", s.State)
 		}
 		s.logi(1, "{{green}}boss has asked me to send a badger{{/}}")
-		if err := s.sendEmailWithNoTransition(s.emailForList(s.emailData().WithMessage("%s", message).badgerEmail())); err != nil {
+		if err := s.sendEmailWithNoTransition(s.emailForList(s.emailData().badgerEmail())); err != nil {
 			return err
 		}
 		s.LastBadgerAt = s.alarmClock.Time()
 		return nil
+	case DashboardSaveDraft:
+		return s.saveDraft(command.Email, command.Draft)
 	case DashboardPause:
 		if s.State == StateAbort {
 			return errors.New("Disco is already paused")
@@ -128,6 +133,27 @@ func (s *SaturdayDisco) handleDashboardCommand(command DashboardCommand) error {
 	return fmt.Errorf("unknown command: %q", command.CommandType)
 }
 
+func (s *SaturdayDisco) saveDraft(name EmailName, draft scoreboard.Draft) error {
+	if _, err := editableEmailNamed(name); err != nil {
+		return err
+	}
+	draft, err := draft.Tidy()
+	if err != nil {
+		return err
+	}
+	if draft.IsEmpty() {
+		s.logi(1, "{{green}}boss wants the standard %s email{{/}}", name)
+		delete(s.Drafts, name)
+		return nil
+	}
+	s.logi(1, "{{green}}boss has customized the %s email{{/}}", name)
+	if s.Drafts == nil {
+		s.Drafts = Drafts{}
+	}
+	s.Drafts[name] = draft
+	return nil
+}
+
 func (s *SaturdayDisco) checkAsk(pageState SaturdayDiscoState) error {
 	if pageState != s.State {
 		return fmt.Errorf("this page is out of date: Disco is now in state %s, not %s.  Reload the page", s.State, pageState)
@@ -138,7 +164,7 @@ func (s *SaturdayDisco) checkAsk(pageState SaturdayDiscoState) error {
 	return nil
 }
 
-func (s *SaturdayDisco) runPoll(message string) error {
+func (s *SaturdayDisco) runPoll() error {
 	if s.State != StatePending && s.State != StatePlanSent {
 		return fmt.Errorf("it's too late to run a poll (state: %s)", s.State)
 	}
@@ -147,7 +173,7 @@ func (s *SaturdayDisco) runPoll(message string) error {
 		state = StateAwaitingCall
 	}
 	s.logi(1, "{{green}}boss is running a poll, sending invitation e-mail{{/}}")
-	err := s.sendEmail(s.emailForList(s.emailData().WithMessage("%s", message).invitationEmail()), state, nil)
+	err := s.sendEmail(s.emailForList(s.emailData().invitationEmail()), state, nil)
 	if err != nil {
 		return err
 	}
@@ -155,8 +181,8 @@ func (s *SaturdayDisco) runPoll(message string) error {
 	return nil
 }
 
-func (s *SaturdayDisco) answerAsk(approved bool, message string) error {
-	data := s.emailData().WithMessage("%s", message)
+func (s *SaturdayDisco) answerAsk(approved bool) error {
+	data := s.emailData()
 	switch s.State {
 	case StateRequestedGameOnApproval:
 		if !approved {
@@ -271,17 +297,44 @@ type Preview struct {
 	HTML    string `json:"html"`
 }
 
-func (e TemplateData) Previews() map[string]Preview {
-	e.Message = ""
-	previews := map[string]Preview{
-		"gameOn": e.gameOnEmail().preview(),
-		"noGame": e.noGameEmail().preview(),
+func (e TemplateData) PreviewDraft(name EmailName, draft scoreboard.Draft) (Preview, error) {
+	email, err := editableEmailNamed(name)
+	if err != nil {
+		return Preview{}, err
+	}
+	draft, err = draft.Tidy()
+	if err != nil {
+		return Preview{}, err
+	}
+	e.Drafts = Drafts{name: draft}
+	return email.render(e).preview(), nil
+}
+
+func (e TemplateData) standardEmails() []map[string]any {
+	e.Drafts = nil
+	out := []map[string]any{}
+	for _, email := range editableEmails {
+		design := email.render(e).design
+		out = append(out, map[string]any{
+			"name":     email.name,
+			"label":    email.label,
+			"emoji":    design.Emoji,
+			"headline": design.Headline,
+		})
+	}
+	return out
+}
+
+func (e TemplateData) Previews() map[EmailName]Preview {
+	previews := map[EmailName]Preview{
+		EmailGameOn: e.gameOnEmail().preview(),
+		EmailNoGame: e.noGameEmail().preview(),
 	}
 	if e.Allowed().RunPoll {
-		previews["invitation"] = e.invitationEmail().preview()
+		previews[EmailInvitation] = e.invitationEmail().preview()
 	}
 	if e.Allowed().Badger {
-		previews["badger"] = e.badgerEmail().preview()
+		previews[EmailBadger] = e.badgerEmail().preview()
 	}
 	return previews
 }
@@ -306,12 +359,12 @@ func (e TemplateData) JSONForBoss() string {
 		})
 	}
 
-	ask := ""
+	ask := EmailName("")
 	switch e.State {
 	case StateRequestedGameOnApproval:
-		ask = "game_on"
+		ask = EmailGameOn
 	case StateRequestedNoGameApproval:
-		ask = "no_game"
+		ask = EmailNoGame
 	}
 
 	out, _ := json.Marshal(map[string]any{
@@ -334,6 +387,8 @@ func (e TemplateData) JSONForBoss() string {
 		"hasQuorum":      e.HasQuorum,
 		"quorum":         e.Quorum(),
 		"previews":       e.Previews(),
+		"emails":         e.standardEmails(),
+		"drafts":         e.Drafts,
 	})
 	return string(out)
 }
