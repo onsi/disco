@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -225,6 +227,9 @@ var _ = Describe("SaturdayDisco", func() {
 						Ω(disco.GetSnapshot()).Should(HaveCount(0))
 						Ω(disco.GetSnapshot().BossGUID).ShouldNot(BeEmpty())
 						Ω(fetch().BossGUID).Should(Equal(disco.GetSnapshot().BossGUID))
+						Ω(disco.GetSnapshot().PlayerGUID).ShouldNot(BeEmpty())
+						Ω(disco.GetSnapshot().PlayerGUID).ShouldNot(Equal(disco.GetSnapshot().BossGUID))
+						Ω(fetch().PlayerGUID).Should(Equal(disco.GetSnapshot().PlayerGUID))
 
 						outbox.Clear()
 						clock.Fire()
@@ -270,10 +275,11 @@ var _ = Describe("SaturdayDisco", func() {
 							Participants: Participants{
 								Participant{Address: playerEmail, Count: 2},
 							},
-							BossGUID:  "old-guid",
-							Poll:      true,
-							T:         clockpkg.NextSaturdayAt10Or1030(now.Add(-time.Hour * 24 * 7)),
-							NextEvent: clockpkg.NextSaturdayAt10Or1030(now.Add(-time.Hour * 24 * 7)).Add(-2*time.Hour*24 + 8*time.Hour),
+							BossGUID:   "old-guid",
+							PlayerGUID: "old-player-guid",
+							Poll:       true,
+							T:          clockpkg.NextSaturdayAt10Or1030(now.Add(-time.Hour * 24 * 7)),
+							NextEvent:  clockpkg.NextSaturdayAt10Or1030(now.Add(-time.Hour * 24 * 7)).Add(-2*time.Hour*24 + 8*time.Hour),
 						})
 					})
 
@@ -287,6 +293,7 @@ var _ = Describe("SaturdayDisco", func() {
 						Ω(disco.GetSnapshot()).Should(HaveCount(0))
 						Ω(disco.GetSnapshot()).Should(HavePoll(false))
 						Ω(disco.GetSnapshot().BossGUID).ShouldNot(Equal("old-guid"))
+						Ω(disco.GetSnapshot().PlayerGUID).ShouldNot(Or(BeEmpty(), Equal("old-player-guid")))
 						Ω(fetch().BossGUID).Should(Equal(disco.GetSnapshot().BossGUID))
 
 						outbox.Clear()
@@ -304,10 +311,11 @@ var _ = Describe("SaturdayDisco", func() {
 								Participant{Address: playerEmail, Count: 2},
 								Participant{Address: "onsijoe@gmail.com", Count: 6}, //have quorum
 							},
-							BossGUID:  "existing-guid",
-							Poll:      true,
-							T:         gameTime,
-							NextEvent: thursdayCall(),
+							BossGUID:   "existing-guid",
+							PlayerGUID: "existing-player-guid",
+							Poll:       true,
+							T:          gameTime,
+							NextEvent:  thursdayCall(),
 						})
 						clock.SetTime(thursdayCall().Add(-time.Hour))
 					})
@@ -324,6 +332,7 @@ var _ = Describe("SaturdayDisco", func() {
 						Ω(disco.GetSnapshot()).Should(HaveCount(8))
 						Ω(disco.GetSnapshot()).Should(HavePoll(true))
 						Ω(disco.GetSnapshot().BossGUID).Should(Equal("existing-guid"))
+						Ω(disco.GetSnapshot().PlayerGUID).Should(Equal("existing-player-guid"))
 
 						outbox.Clear()
 						clock.Fire()
@@ -346,6 +355,33 @@ var _ = Describe("SaturdayDisco", func() {
 						Ω(fetch().BossGUID).Should(Equal(guid))
 						Ω(le()).Should(HaveText(ContainSubstring(bossURLPrefix + guid)))
 						Ω(disco.GetSnapshot()).Should(HaveState(StatePlanSent))
+						Ω(disco.GetSnapshot().PlayerGUID).ShouldNot(BeEmpty())
+						Ω(fetch().PlayerGUID).Should(Equal(disco.GetSnapshot().PlayerGUID))
+					})
+				})
+
+				Context("if the backup is from before players could sign up on the web", func() {
+					BeforeEach(func() {
+						data, err := json.Marshal(map[string]any{
+							"state":               "invite_sent",
+							"participants":        Participants{Participant{Address: playerEmail, Count: 2}},
+							"next_event":          thursdayCall(),
+							"reference_time":      gameTime,
+							"processed_email_ids": []string{},
+							"boss_guid":           "existing-guid",
+							"poll":                true,
+						})
+						Ω(err).ShouldNot(HaveOccurred())
+						Ω(db.PutObject(KEY, data)).Should(Succeed())
+					})
+
+					It("mints a player link and persists it, leaving the rest of the week alone", func() {
+						boot()
+						guid := disco.GetSnapshot().PlayerGUID
+						Ω(guid).ShouldNot(BeEmpty())
+						Ω(fetch().PlayerGUID).Should(Equal(guid))
+						Ω(disco.GetSnapshot().BossGUID).Should(Equal("existing-guid"))
+						Ω(disco.GetSnapshot()).Should(And(HaveState(StateInviteSent), HavePoll(true), HaveCount(2)))
 					})
 				})
 
@@ -655,6 +691,238 @@ var _ = Describe("SaturdayDisco", func() {
 				})
 			})
 
+			Describe("signing up from the web", func() {
+				const jane = mail.EmailAddress("jane@example.com")
+				signUp := func(name string, email string, count int) error {
+					GinkgoHelper()
+					_, _, err := disco.HandlePlayerSignUp(name, email, count)
+					return err
+				}
+				saved := func() SaturdayDiscoSnapshot {
+					GinkgoHelper()
+					data, err := db.FetchObject(KEY)
+					Ω(err).ShouldNot(HaveOccurred())
+					var snapshot SaturdayDiscoSnapshot
+					Ω(json.Unmarshal(data, &snapshot)).Should(Succeed())
+					return snapshot
+				}
+
+				Describe("in a week without a poll", func() {
+					It("refuses, changing nothing", func() {
+						Ω(signUp("Jane Player", "jane@example.com", 2)).Should(MatchError("There's no sign-up this week"))
+						Ω(disco.GetSnapshot().Participants).Should(BeEmpty())
+						Consistently(outbox.Emails).Should(BeEmpty())
+					})
+
+					It("says the game is off once the boss calls it off", func() {
+						Ω(dash(DashboardCommand{CommandType: DashboardNoGame})).Should(Succeed())
+						Ω(signUp("Jane Player", "jane@example.com", 2)).Should(MatchError("This week's game has been called off"))
+					})
+				})
+
+				Describe("in a poll week", func() {
+					BeforeEach(func() {
+						startPoll()
+						outbox.Clear()
+					})
+
+					It("counts the player, backs up, and tells the boss", func() {
+						player, data, err := disco.HandlePlayerSignUp("Jane Player", "jane@example.com", 2)
+						Ω(err).ShouldNot(HaveOccurred())
+						Ω(player).Should(Equal(Player{Name: "Jane Player", Email: "jane@example.com"}))
+						Ω(data.Participants.Count()).Should(Equal(2))
+						Ω(disco.GetSnapshot()).Should(HaveParticipantWithCount(jane, 2))
+						Ω(disco.GetSnapshot().Participants[0].Address).Should(Equal(mail.EmailAddress("Jane Player <jane@example.com>")))
+						Ω(saved().Participants).Should(Equal(disco.GetSnapshot().Participants))
+
+						Eventually(outbox.Emails).Should(HaveLen(1))
+						Ω(le()).Should(HaveSubject("Jane Player: 2 for Saturday " + gameDate))
+						Ω(le()).Should(BeFrom(conf.SaturdayDiscoEmail))
+						Ω(le()).Should(BeSentTo(conf.BossEmail))
+						Ω(le()).Should(HaveText(ContainSubstring("Jane Player (jane@example.com) is in for 2.")))
+						Ω(le()).Should(HaveText(ContainSubstring(bossURL())))
+						Ω(le()).Should(HaveText(ContainSubstring("jane@example.com: 2")))
+						Ω(le()).Should(HaveText(ContainSubstring("Disco 🪩")))
+						Ω(le()).Should(HaveHTML(ContainSubstring(`<a href="` + bossURL() + `"`)))
+					})
+
+					It("changes an existing count, and takes it to zero", func() {
+						Ω(signUp("Jane Player", "jane@example.com", 2)).Should(Succeed())
+						Eventually(outbox.Emails).Should(HaveLen(1))
+
+						Ω(signUp("Jane Player", "JANE@example.com", 3)).Should(Succeed())
+						Ω(disco.GetSnapshot().Participants).Should(HaveLen(1))
+						Ω(disco.GetSnapshot()).Should(HaveCount(3))
+						Eventually(outbox.Emails).Should(HaveLen(2))
+						Ω(le()).Should(HaveSubject("Jane Player: 3 for Saturday " + gameDate))
+
+						Ω(signUp("Jane Player", "jane@example.com", 0)).Should(Succeed())
+						Ω(disco.GetSnapshot()).Should(HaveCount(0))
+						Ω(saved().Participants.Count()).Should(Equal(0))
+						Eventually(outbox.Emails).Should(HaveLen(3))
+						Ω(le()).Should(HaveSubject("Jane Player can't make it Saturday " + gameDate))
+						Ω(le()).Should(HaveText(ContainSubstring("Jane Player (jane@example.com) can't make it.")))
+					})
+
+					It("changes the count of a player who signed up by e-mail", func() {
+						setCount("Jane Player <Jane@Example.com>", 1)
+						Ω(signUp("Jane Player", "jane@example.com", 4)).Should(Succeed())
+						Ω(disco.GetSnapshot().Participants).Should(HaveLen(1))
+						Ω(disco.GetSnapshot()).Should(HaveCount(4))
+					})
+
+					It("succeeds without an e-mail when the count is the same", func() {
+						Ω(signUp("Jane Player", "jane@example.com", 2)).Should(Succeed())
+						Eventually(outbox.Emails).Should(HaveLen(1))
+						outbox.Clear()
+
+						Ω(signUp("Jane Player", "jane@example.com", 2)).Should(Succeed())
+						Ω(signUp("Bob", "bob@example.com", 0)).Should(Succeed())
+						Consistently(outbox.Emails).Should(BeEmpty())
+						Ω(disco.GetSnapshot()).Should(HaveCount(2))
+					})
+
+					It("accepts the largest count", func() {
+						Ω(signUp("Jane Player", "jane@example.com", 20)).Should(Succeed())
+						Ω(disco.GetSnapshot()).Should(HaveCount(20))
+					})
+
+					DescribeTable("refusing, changing nothing",
+						func(name string, email string, count int, reason string) {
+							setCount("jane@example.com", 1)
+							before := saved()
+							Ω(signUp(name, email, count)).Should(MatchError(reason))
+							Ω(disco.GetSnapshot()).Should(HaveCount(1))
+							Ω(disco.GetSnapshot().Participants).Should(HaveLen(1))
+							Ω(saved()).Should(Equal(before))
+							Consistently(outbox.Emails).Should(BeEmpty())
+						},
+						Entry("a negative count", "Jane", "jane@example.com", -1, "Please pick a number from 0 to 20"),
+						Entry("too big a count", "Jane", "jane@example.com", 21, "Please pick a number from 0 to 20"),
+						Entry("no name", "", "jane@example.com", 2, "Please tell us your name"),
+						Entry("a name with nothing left once cleaned", "<<**>> .-'", "jane@example.com", 2, "Please tell us your name"),
+						Entry("no address", "Jane", "", 2, "That doesn't look like an e-mail address"),
+						Entry("no domain", "Jane", "jane", 2, "That doesn't look like an e-mail address"),
+						Entry("no dot", "Jane", "jane@localhost", 2, "That doesn't look like an e-mail address"),
+						Entry("two addresses", "Jane", "jane@example.com, eve@example.com", 2, "That doesn't look like an e-mail address"),
+						Entry("a second address on another line", "Jane", "jane@example.com\nBcc: eve@example.com", 2, "That doesn't look like an e-mail address"),
+						Entry("a named address", "Jane", "Eve <eve@example.com>", 2, "That doesn't look like an e-mail address"),
+						Entry("markup", "Jane", "<b>@example.com", 2, "That doesn't look like an e-mail address"),
+						Entry("an endless address", "Jane", strings.Repeat("a", 250)+"@example.com", 2, "That doesn't look like an e-mail address"),
+					)
+
+					DescribeTable("cleaning up names",
+						func(name string, cleaned string) {
+							player, _, err := disco.HandlePlayerSignUp(name, " jane@example.com ", 1)
+							Ω(err).ShouldNot(HaveOccurred())
+							Ω(player).Should(Equal(Player{Name: cleaned, Email: "jane@example.com"}))
+							address := disco.GetSnapshot().Participants[0].Address
+							Ω(address).Should(Equal(mail.EmailAddress(cleaned + " <jane@example.com>")))
+							Ω(address.Address()).Should(Equal("jane@example.com"))
+						},
+						Entry(nil, "O'Brien", "O'Brien"),
+						Entry(nil, "Shaun O’Brien", "Shaun O’Brien"),
+						Entry(nil, "José Núñez", "José Núñez"),
+						Entry(nil, "Mary-Jane J. Watson", "Mary-Jane J. Watson"),
+						Entry(nil, "  Jane \t  Player  ", "Jane Player"),
+						Entry("markdown", "**Jane** _P_ `x` # [a](http://evil.com)", "Jane P x ahttpevil.com"),
+						Entry("HTML", `<img src="x" onerror=alert(1)>Jane &amp;`, "img srcx onerroralert1Jane amp"),
+						Entry("newlines", "Jane\r\n\r\n# Game off", "Jane Game off"),
+						Entry("a second address", "Jane <eve@evil.com>, Bob", "Jane eveevil.com Bob"),
+						Entry("control and direction characters", "Ja\x00ne\u202e Player\u200b", "Jane Player"),
+						Entry("an endless name", strings.Repeat("é", 150), strings.Repeat("é", 100)),
+					)
+
+					It("keeps a player's markup out of the e-mail to the list", func() {
+						Ω(signUp("[*Jane*](http://evil.com)", "jane@example.com", 1)).Should(Succeed())
+						Eventually(outbox.Emails).Should(HaveLen(1))
+						Ω(dash(DashboardCommand{CommandType: DashboardBadger})).Should(Succeed())
+						Ω(le()).Should(HaveHTML(Not(ContainSubstring(`href="http://evil.com"`))))
+						Ω(le()).Should(HaveHTML(Not(ContainSubstring("<em>"))))
+						Ω(le()).Should(HaveHTML(ContainSubstring("signed up so far: Janehttpevil.Com")))
+					})
+
+					It("still takes sign-ups once game on has gone out", func() {
+						Ω(dash(DashboardCommand{CommandType: DashboardGameOn})).Should(Succeed())
+						Ω(signUp("Jane Player", "jane@example.com", 2)).Should(Succeed())
+						Ω(disco.GetSnapshot()).Should(And(HaveState(StateGameOnSent), HaveCount(2)))
+					})
+
+					It("refuses once no game has gone out", func() {
+						Ω(dash(DashboardCommand{CommandType: DashboardNoGame})).Should(Succeed())
+						outbox.Clear()
+						Ω(signUp("Jane Player", "jane@example.com", 2)).Should(MatchError("This week's game has been called off"))
+						Ω(disco.GetSnapshot()).Should(HaveCount(0))
+						Consistently(outbox.Emails).Should(BeEmpty())
+					})
+
+					It("still succeeds when the e-mail to the boss fails", func() {
+						outbox.SetError(fmt.Errorf("smtp is down"))
+						Ω(signUp("Jane Player", "jane@example.com", 2)).Should(Succeed())
+						Eventually(outbox.Emails).Should(HaveLen(1))
+						Ω(disco.GetSnapshot()).Should(And(HaveState(StateInviteSent), HaveCount(2)))
+						Ω(saved().Participants.Count()).Should(Equal(2))
+					})
+
+					It("keeps the player link when the boss resets the week, so links already sent still work", func() {
+						guid := disco.GetSnapshot().PlayerGUID
+						Ω(dash(DashboardCommand{CommandType: DashboardReset})).Should(Succeed())
+						Ω(disco.GetSnapshot().PlayerGUID).Should(Equal(guid))
+						Ω(saved().PlayerGUID).Should(Equal(guid))
+					})
+
+					It("starts a new player link with the new week", func() {
+						guid := disco.GetSnapshot().PlayerGUID
+						Ω(dash(DashboardCommand{CommandType: DashboardNoGame})).Should(Succeed())
+						fire(StatePending)
+						Ω(disco.GetSnapshot().PlayerGUID).ShouldNot(Or(BeEmpty(), Equal(guid)))
+					})
+				})
+
+				Describe("when saving or e-mailing is slow", Label("custom-disco"), func() {
+					var slowDB *gatedDB
+					var slowOutbox *gatedOutbox
+
+					signingUp := func(name string, email string) chan error {
+						done := make(chan error, 1)
+						go func() {
+							defer GinkgoRecover()
+							done <- signUp(name, email, 2)
+						}()
+						return done
+					}
+
+					BeforeEach(func() {
+						slowDB = &gatedDB{FakeS3DB: db}
+						slowOutbox = &gatedOutbox{FakeOutbox: outbox}
+						var err error
+						disco, err = NewSaturdayDisco(conf, GinkgoWriter, clock, slowOutbox, interpreter, forecaster, slowDB)
+						Ω(err).ShouldNot(HaveOccurred())
+						DeferCleanup(disco.Stop)
+						startPoll()
+						outbox.Clear()
+					})
+
+					It("doesn't reply until the sign-up is backed up", func() {
+						release := slowDB.gate.shut()
+						done := signingUp("Jane Player", "jane@example.com")
+						Consistently(done).ShouldNot(Receive())
+						release()
+						Eventually(done).Should(Receive(BeNil()))
+						Ω(saved().Participants.Count()).Should(Equal(2))
+					})
+
+					It("never keeps a player waiting on the e-mail to the boss", func() {
+						release := slowOutbox.gate.shut()
+						Eventually(signingUp("Jane Player", "jane@example.com")).Should(Receive(BeNil()))
+						Eventually(signingUp("Bob Player", "bob@example.com")).Should(Receive(BeNil()))
+						Ω(outbox.Emails()).Should(BeEmpty())
+						release()
+						Eventually(outbox.Emails).Should(HaveLen(2))
+					})
+				})
+			})
+
 			Describe("the dashboard commands", func() {
 				It("refuses an unknown command and changes nothing", func() {
 					err := dash(DashboardCommand{CommandType: "floop"})
@@ -678,6 +946,11 @@ var _ = Describe("SaturdayDisco", func() {
 						Ω(disco.GetSnapshot()).Should(HaveState(StateInviteSent))
 						Ω(disco.GetSnapshot()).Should(HavePoll(true))
 						Ω(outbox.Emails()).Should(HaveLen(1))
+					})
+
+					It("offers one-tap sign-up links, and still takes replies", func() {
+						startPoll()
+						expectSignUpLinks(le(), disco.GetSnapshot().PlayerGUID)
 					})
 
 					It("checks for quorum on Thursday at 2pm when it runs before then", func() {
@@ -953,6 +1226,12 @@ var _ = Describe("SaturdayDisco", func() {
 						GinkgoHelper()
 						return dash(DashboardCommand{CommandType: DashboardBadger, Message: message})
 					}
+
+					It("offers one-tap sign-up links, and still takes replies", func() {
+						startPoll()
+						Ω(badger()).Should(Succeed())
+						expectSignUpLinks(le(), disco.GetSnapshot().PlayerGUID)
+					})
 
 					DescribeTable("is allowed, emails the list, and changes neither the state nor the alarm",
 						func(prepare func(), nextState SaturdayDiscoState) {
@@ -1707,4 +1986,57 @@ type resettingInterpreter struct {
 func (r *resettingInterpreter) InterpretEmail(email mail.Email, count int) (Command, error) {
 	err := r.disco.HandleDashboardCommand(DashboardCommand{CommandType: DashboardReset})
 	return Command{CommandType: CommandPlayerSetCount, Email: email, EmailAddress: email.From, Count: 2}, err
+}
+
+func expectSignUpLinks(email mail.Email, guid string) {
+	GinkgoHelper()
+	url := "https://www.sedenverultimate.net/saturday/" + guid
+	for label, link := range map[string]string{
+		"I&rsquo;m in!": url + "?in=1",
+		"Me +1":         url + "?in=2",
+		"Me +2":         url + "?in=3",
+		"More…":         url,
+	} {
+		Ω(email).Should(HaveHTML(ContainSubstring(`<a href="` + link + `" target="_blank">` + label + `</a>`)))
+		Ω(email).Should(HaveText(ContainSubstring("(" + link + ")")))
+	}
+	Ω(email).Should(HaveHTML(ContainSubstring(`href="mailto:`)))
+}
+
+type gate struct {
+	closed atomic.Pointer[chan struct{}]
+}
+
+func (g *gate) shut() func() {
+	c := make(chan struct{})
+	g.closed.Store(&c)
+	release := sync.OnceFunc(func() { close(c) })
+	DeferCleanup(release)
+	return release
+}
+
+func (g *gate) wait() {
+	if c := g.closed.Load(); c != nil {
+		<-*c
+	}
+}
+
+type gatedDB struct {
+	*s3db.FakeS3DB
+	gate gate
+}
+
+func (g *gatedDB) PutObject(key string, data []byte) error {
+	g.gate.wait()
+	return g.FakeS3DB.PutObject(key, data)
+}
+
+type gatedOutbox struct {
+	*mail.FakeOutbox
+	gate gate
+}
+
+func (g *gatedOutbox) SendEmail(email mail.Email) error {
+	g.gate.wait()
+	return g.FakeOutbox.SendEmail(email)
 }

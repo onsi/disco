@@ -38,9 +38,10 @@ func main() {
 
 		// some fake data just so we can better inspect the web page
 		blob, _ := json.Marshal(saturdaydisco.SaturdayDiscoSnapshot{
-			State:    saturdaydisco.StateRequestedGameOnApproval,
-			BossGUID: "saturday-boss",
-			Poll:     true,
+			State:      saturdaydisco.StateRequestedGameOnApproval,
+			BossGUID:   "saturday-boss",
+			PlayerGUID: "saturday-player",
+			Poll:       true,
 			Participants: saturdaydisco.Participants{
 				{Address: "Onsi Fakhouri <onsijoe@gmail.com>", Count: 1},
 				{Address: "Jane Player <jane@example.com>", Count: 2},

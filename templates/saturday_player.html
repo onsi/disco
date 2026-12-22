@@ -1,0 +1,20 @@
+{{define "saturday_player"}}
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>🥏 Saturday Disco</title>
+
+    {{ build "css/saturday_player.css" "style" }}
+    <script>window.DATA = JSON.parse({{ .SaturdayPlayerJSON }})</script>
+</head>
+
+<body>
+    <main id="player-page"></main>
+    {{ build "js/saturday_player.js" "script" }}
+</body>
+
+</html>
+{{end}}

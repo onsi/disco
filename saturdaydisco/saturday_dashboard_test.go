@@ -5,20 +5,18 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v5"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
 	clockpkg "github.com/onsi/disco/clock"
 	"github.com/onsi/disco/config"
 	"github.com/onsi/disco/mail"
-	"github.com/onsi/disco/s3db"
 	. "github.com/onsi/disco/saturdaydisco"
-	"github.com/onsi/disco/server"
 	"github.com/onsi/disco/weather"
 )
 
 var _ = Describe("The Saturday dashboard", func() {
+	var web *saturdayWeb
 	var outbox *mail.FakeOutbox
 	var clock *clockpkg.FakeAlarmClock
 	var interpreter *FakeInterpreter
@@ -33,27 +31,6 @@ var _ = Describe("The Saturday dashboard", func() {
 
 	le := func() mail.Email {
 		return outbox.LastEmail()
-	}
-
-	dash := func(command DashboardCommand) {
-		GinkgoHelper()
-		Ω(disco.HandleDashboardCommand(command)).Should(Succeed())
-	}
-
-	startPoll := func() {
-		GinkgoHelper()
-		dash(DashboardCommand{CommandType: DashboardRunPoll})
-	}
-
-	setCount := func(address mail.EmailAddress, count int) {
-		GinkgoHelper()
-		dash(DashboardCommand{CommandType: DashboardSetCount, EmailAddress: address, Count: count})
-	}
-
-	fire := func(expected SaturdayDiscoState) {
-		GinkgoHelper()
-		clock.Fire()
-		Eventually(disco.GetSnapshot).Should(HaveState(expected))
 	}
 
 	playerReplies := func(text string, count int) {
@@ -76,61 +53,27 @@ var _ = Describe("The Saturday dashboard", func() {
 	}
 
 	toAwaitingCall := func() {
-		startPoll()
-		setCount(playerEmail, 7)
-		fire(StateAwaitingCall)
+		web.startPoll()
+		web.setCount(playerEmail, 7)
+		web.fire(StateAwaitingCall)
 	}
 
 	toGameOnAsk := func() {
-		startPoll()
-		setCount(playerEmail, 8)
-		fire(StateAwaitingCall)
-		fire(StateRequestedGameOnApproval)
+		web.startPoll()
+		web.setCount(playerEmail, 8)
+		web.fire(StateAwaitingCall)
+		web.fire(StateRequestedGameOnApproval)
 	}
 
 	toNoGameAsk := func() {
 		toAwaitingCall()
-		fire(StateRequestedNoGameApproval)
+		web.fire(StateRequestedNoGameApproval)
 	}
 
 	BeforeEach(func() {
-		b.Prepare()
-
-		outbox = mail.NewFakeOutbox()
-		clock = clockpkg.NewFakeAlarmClock()
-		interpreter = NewFakeInterpreter()
-		forecaster = weather.NewFakeForecaster()
-		forecaster.SetForecast(weather.Forecast{
-			Temperature:                72,
-			TemperatureUnit:            "F",
-			WindSpeed:                  "8 mph",
-			ProbabilityOfPrecipitation: 10,
-			ShortForecast:              "Partly Cloud",
-			ShortForecastEmoji:         "🌤️",
-		})
-		conf = config.Config{
-			BossEmail:                  mail.EmailAddress("Boss <boss@example.com>"),
-			SaturdayDiscoEmail:         mail.EmailAddress("Disco <saturday-disco@sedenverultimate.net>"),
-			SaturdayDiscoList:          mail.EmailAddress("Saturday-List <saturday-se-denver-ultimate@googlegroups.com>"),
-			IncomingSaturdayEmailGUID:  "incoming-saturday",
-			IncomingLunchtimeEmailGUID: "incoming-lunchtime",
-		}
+		web = serveSaturdayDisco()
+		conf, outbox, clock, interpreter, forecaster, disco = web.conf, web.outbox, web.clock, web.interpreter, web.forecaster, web.disco
 		playerEmail = mail.EmailAddress("player@example.com")
-		clock.SetTime(time.Date(2023, time.September, 24, 0, 0, 0, 0, clockpkg.Timezone)) // a Sunday
-
-		db := s3db.NewFakeS3DB()
-		var err error
-		disco, err = NewSaturdayDisco(conf, GinkgoWriter, clock, outbox, interpreter, forecaster, db)
-		Ω(err).ShouldNot(HaveOccurred())
-		DeferCleanup(disco.Stop)
-		Ω(disco.GetSnapshot()).Should(HaveState(StatePending))
-		outbox.Clear() //clear out the welcome email
-
-		e := echo.New()
-		server.NewServer(e, GinkgoWriter, "../", conf, outbox, db, disco, nil).Configure()
-		app.Store(e)
-		DeferCleanup(func() { app.Store(nil) })
-
 		dashboardURL = appURL + "/saturday/" + disco.GetSnapshot().BossGUID
 	})
 
@@ -180,7 +123,7 @@ var _ = Describe("The Saturday dashboard", func() {
 
 	Describe("in a week with no poll", func() {
 		BeforeEach(func() {
-			fire(StatePlanSent)
+			web.fire(StatePlanSent)
 			outbox.Clear()
 		})
 
@@ -317,8 +260,8 @@ var _ = Describe("The Saturday dashboard", func() {
 		var guid string
 
 		BeforeEach(func() {
-			startPoll()
-			setCount(playerEmail, 3)
+			web.startPoll()
+			web.setCount(playerEmail, 3)
 			outbox.Clear()
 			guid = disco.GetSnapshot().BossGUID
 		})
@@ -353,7 +296,7 @@ var _ = Describe("The Saturday dashboard", func() {
 	Describe("in a poll week", func() {
 		Describe("the players", func() {
 			BeforeEach(func() {
-				startPoll()
+				web.startPoll()
 				playerReplies("in +6", 7)
 				outbox.Clear()
 			})
@@ -578,7 +521,7 @@ var _ = Describe("The Saturday dashboard", func() {
 			})
 
 			It("is still on offer at an ask, and goes away once the call goes out", func() {
-				fire(StateRequestedNoGameApproval)
+				web.fire(StateRequestedNoGameApproval)
 				openDashboard("#ask")
 				Eventually("#badger-section").Should(b.Exist())
 
@@ -596,7 +539,7 @@ var _ = Describe("The Saturday dashboard", func() {
 				b.SetValue("#ask-message", "Too late?")
 
 				By("letting the ask time out and be sent on its own, underneath the page")
-				fire(StateGameOnSent)
+				web.fire(StateGameOnSent)
 				outbox.Clear()
 
 				b.Click("#approve")

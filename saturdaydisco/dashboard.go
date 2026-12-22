@@ -36,25 +36,13 @@ type DashboardCommand struct {
 	Count        int                `json:"count"`
 }
 
-type dashboardRequest struct {
-	command DashboardCommand
-	reply   chan error
-}
-
 // HandleDashboardCommand runs the command on the actor and returns its verdict: a refused command changes nothing.
 func (s *SaturdayDisco) HandleDashboardCommand(command DashboardCommand) error {
-	reply := make(chan error, 1)
-	select {
-	case s.dashboardC <- dashboardRequest{command: command, reply: reply}:
-	case <-s.ctx.Done():
-		return errors.New("Disco is shutting down")
-	}
-	select {
-	case err := <-reply:
+	verdict, err := askActor(s.ctx, s.dashboardC, command)
+	if err != nil {
 		return err
-	case <-s.ctx.Done():
-		return errors.New("Disco is shutting down")
 	}
+	return verdict
 }
 
 func isAsk(state SaturdayDiscoState) bool {
@@ -118,9 +106,9 @@ func (s *SaturdayDisco) handleDashboardCommand(command DashboardCommand) error {
 		return nil
 	case DashboardReset:
 		s.logi(1, "{{red}}BOSS IS RESETTING THE SYSTEM.  HOLD ON TO YOUR BUTTS.{{/}}")
-		guid := s.BossGUID
+		bossGUID, playerGUID := s.BossGUID, s.PlayerGUID
 		s.reset()
-		s.BossGUID = guid
+		s.BossGUID, s.PlayerGUID = bossGUID, playerGUID
 		return nil
 	case DashboardSetCount:
 		if !s.Poll {

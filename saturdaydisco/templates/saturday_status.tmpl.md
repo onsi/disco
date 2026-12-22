@@ -26,3 +26,9 @@
 {{define "game_details"}}**Where**: [James Bible Park](https://maps.app.goo.gl/P1vm2nkZdYLGZbxb9)<br>
 **When**: Saturday, {{.GameTime}}<br>
 **What**: Bring a red shirt, a blue shirt, and a white shirt if you have them<br>{{end}}
+
+/* sign_up_links */
+{{define "sign_up_links"}}- [I'm in!]({{.PlayerURL}}?in=1)
+- [Me +1]({{.PlayerURL}}?in=2)
+- [Me +2]({{.PlayerURL}}?in=3)
+- [More…]({{.PlayerURL}}){{end}}

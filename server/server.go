@@ -15,9 +15,10 @@ import (
 )
 
 type TemplateData struct {
-	Saturday         saturdaydisco.TemplateData
-	Lunchtime        lunchtimedisco.TemplateData
-	TurnstileSiteKey string
+	Saturday           saturdaydisco.TemplateData
+	SaturdayPlayerJSON string
+	Lunchtime          lunchtimedisco.TemplateData
+	TurnstileSiteKey   string
 }
 
 type Server struct {
@@ -150,28 +151,4 @@ func (s *Server) LunchtimeSubmit(c *echo.Context) error {
 		return c.NoContent(http.StatusOK)
 	}
 	return c.String(http.StatusNotFound, "not found - check your inbox for the latest game link")
-}
-
-func (s *Server) Saturday(c *echo.Context) error {
-	data := s.saturdayDisco.TemplateData()
-	if c.Param("guid") != data.BossGUID {
-		return c.String(http.StatusNotFound, "not found - check your inbox for the latest link")
-	}
-	return c.Render(http.StatusOK, "saturday_boss", TemplateData{
-		Saturday: data,
-	})
-}
-
-func (s *Server) SaturdaySubmit(c *echo.Context) error {
-	if c.Param("guid") != s.saturdayDisco.TemplateData().BossGUID {
-		return c.String(http.StatusNotFound, "not found - check your inbox for the latest link")
-	}
-	var command saturdaydisco.DashboardCommand
-	if err := c.Bind(&command); err != nil {
-		return c.String(http.StatusBadRequest, err.Error())
-	}
-	if err := s.saturdayDisco.HandleDashboardCommand(command); err != nil {
-		return c.String(http.StatusConflict, err.Error())
-	}
-	return c.JSONBlob(http.StatusOK, []byte(s.saturdayDisco.TemplateData().JSONForBoss()))
 }

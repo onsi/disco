@@ -25,6 +25,8 @@ var _ = Describe("The Saturday boss dashboard routes", func() {
 	var disco *saturdaydisco.SaturdayDisco
 	var outbox *mail.FakeOutbox
 	var guid string
+	var conf config.Config
+	var db *s3db.FakeS3DB
 
 	do := func(method, path, body string) *httptest.ResponseRecorder {
 		GinkgoHelper()
@@ -38,7 +40,7 @@ var _ = Describe("The Saturday boss dashboard routes", func() {
 	}
 
 	BeforeEach(func() {
-		conf := config.Config{
+		conf = config.Config{
 			Env:                        "TEST",
 			BossEmail:                  "Boss <boss@example.com>",
 			SaturdayDiscoEmail:         "Disco <saturday-disco@sedenverultimate.net>",
@@ -49,7 +51,7 @@ var _ = Describe("The Saturday boss dashboard routes", func() {
 		alarmClock := clock.NewFakeAlarmClock()
 		alarmClock.SetTime(time.Date(2023, time.September, 24, 0, 0, 0, 0, clock.Timezone))
 		outbox = mail.NewFakeOutbox()
-		db := s3db.NewFakeS3DB()
+		db = s3db.NewFakeS3DB()
 		var err error
 		disco, err = saturdaydisco.NewSaturdayDisco(conf, GinkgoWriter, alarmClock, outbox, saturdaydisco.NewFakeInterpreter(), weather.NewFakeForecaster(), db)
 		Ω(err).ShouldNot(HaveOccurred())
@@ -126,6 +128,156 @@ var _ = Describe("The Saturday boss dashboard routes", func() {
 			Ω(rec.Code).Should(Equal(http.StatusOK))
 			Ω(rec.Body.String()).Should(ContainSubstring(guid))
 			Ω(do(http.MethodGet, "/saturday/"+guid, "").Code).Should(Equal(http.StatusOK))
+		})
+	})
+
+	Describe("the players' link", func() {
+		var playerGUID string
+
+		signUp := func(body string) *httptest.ResponseRecorder {
+			GinkgoHelper()
+			return do(http.MethodPost, "/saturday/"+playerGUID, body)
+		}
+		get := func(path string, cookie *http.Cookie) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			if cookie != nil {
+				req.AddCookie(cookie)
+			}
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+			return rec
+		}
+		cookieFor := func(value string) *http.Cookie {
+			return &http.Cookie{Name: "saturday_player", Value: value}
+		}
+		parse := func(rec *httptest.ResponseRecorder) map[string]any {
+			GinkgoHelper()
+			var data map[string]any
+			Ω(json.Unmarshal(rec.Body.Bytes(), &data)).Should(Succeed())
+			return data
+		}
+		const janeJSON = `{"name": "Jane Player", "email": "jane@example.com", "count": 2}`
+
+		BeforeEach(func() {
+			playerGUID = disco.GetSnapshot().PlayerGUID
+			Ω(disco.HandleDashboardCommand(saturdaydisco.DashboardCommand{CommandType: saturdaydisco.DashboardRunPoll})).Should(Succeed())
+			Ω(disco.HandleDashboardCommand(saturdaydisco.DashboardCommand{CommandType: saturdaydisco.DashboardSetCount, EmailAddress: "Onsi Fakhouri <onsijoe@gmail.com>", Count: 1})).Should(Succeed())
+			Ω(disco.HandleDashboardCommand(saturdaydisco.DashboardCommand{CommandType: saturdaydisco.DashboardSetCount, EmailAddress: "weird@example.com <weird@example.com>", Count: 1})).Should(Succeed())
+			outbox.Clear()
+		})
+
+		It("serves the sign-up page, uncached, with no boss link or other addresses in it", func() {
+			rec := get("/saturday/"+playerGUID, nil)
+			Ω(rec.Code).Should(Equal(http.StatusOK))
+			Ω(rec.Header().Get("Cache-Control")).Should(Equal("no-store"))
+			Ω(rec.Body.String()).Should(ContainSubstring(`<main id="player-page">`))
+			Ω(rec.Body.String()).Should(ContainSubstring("window.DATA = JSON.parse("))
+			Ω(rec.Body.String()).Should(ContainSubstring("Onsi"))
+			Ω(rec.Body.String()).ShouldNot(ContainSubstring("onsijoe"))
+			Ω(rec.Body.String()).ShouldNot(ContainSubstring("weird@"))
+			Ω(rec.Body.String()).ShouldNot(ContainSubstring(guid))
+		})
+
+		It("changes nothing on a GET, even from a remembered player following a link with a count", func() {
+			cookie := signUp(janeJSON).Result().Cookies()[0]
+			before := disco.GetSnapshot()
+			Ω(get("/saturday/"+playerGUID+"?in=5", cookie).Code).Should(Equal(http.StatusOK))
+			Ω(disco.GetSnapshot().Participants).Should(Equal(before.Participants))
+		})
+
+		It("seeds the page with the remembered player, and ignores a garbage cookie", func() {
+			cookie := signUp(janeJSON).Result().Cookies()[0]
+			Ω(get("/saturday/"+playerGUID, cookie).Body.String()).Should(ContainSubstring("jane@example.com"))
+
+			for _, garbage := range []string{"!!!", "bm90IGpzb24", "eyJuYW1lIjoiIiwiZW1haWwiOiJ4In0"} {
+				rec := get("/saturday/"+playerGUID, cookieFor(garbage))
+				Ω(rec.Code).Should(Equal(http.StatusOK))
+				Ω(rec.Body.String()).Should(ContainSubstring(`\"you\":null`))
+			}
+		})
+
+		It("signs a player up, answering with the page's data and a cookie that remembers them", func() {
+			rec := signUp(janeJSON)
+			Ω(rec.Code).Should(Equal(http.StatusOK))
+			Ω(rec.Header().Get("Content-Type")).Should(HavePrefix("application/json"))
+			Ω(rec.Header().Get("Cache-Control")).Should(Equal("no-store"))
+
+			data := parse(rec)
+			Ω(data).Should(HaveKeyWithValue("guid", playerGUID))
+			Ω(data).Should(HaveKeyWithValue("status", "open"))
+			Ω(data).Should(HaveKeyWithValue("gameDate", "9/30"))
+			Ω(data).Should(HaveKeyWithValue("gameTime", "10:00am"))
+			Ω(data).Should(HaveKey("forecast"))
+			Ω(data).Should(HaveKeyWithValue("total", BeNumerically("==", 4)))
+			Ω(data).Should(HaveKeyWithValue("players", HaveExactElements(
+				And(HaveKeyWithValue("name", "Onsi"), HaveKeyWithValue("count", BeNumerically("==", 1))),
+				And(HaveKeyWithValue("name", "Weird"), HaveKeyWithValue("count", BeNumerically("==", 1))),
+				And(HaveKeyWithValue("name", "Jane"), HaveKeyWithValue("count", BeNumerically("==", 2))),
+			)))
+			Ω(data).Should(HaveKeyWithValue("you", Equal(map[string]any{"name": "Jane Player", "email": "jane@example.com", "count": 2.0})))
+			Ω(rec.Body.String()).ShouldNot(ContainSubstring("onsijoe"))
+			Ω(rec.Body.String()).ShouldNot(ContainSubstring("weird@"))
+
+			cookies := rec.Result().Cookies()
+			Ω(cookies).Should(HaveLen(1))
+			Ω(cookies[0].Name).Should(Equal("saturday_player"))
+			Ω(cookies[0].HttpOnly).Should(BeTrue())
+			Ω(cookies[0].SameSite).Should(Equal(http.SameSiteLaxMode))
+			Ω(cookies[0].Secure).Should(BeFalse())
+			Ω(cookies[0].Path).Should(Equal("/saturday"))
+			Ω(cookies[0].MaxAge).Should(Equal(400 * 24 * 60 * 60))
+			Ω(cookies[0].Value).Should(MatchRegexp(`^[A-Za-z0-9_-]+$`))
+		})
+
+		It("marks the cookie Secure in production", func() {
+			conf.Env = "PROD"
+			e = echo.New()
+			NewServer(e, GinkgoWriter, "../", conf, outbox, s3db.NewFakeS3DB(), disco, nil).Configure()
+			Ω(signUp(janeJSON).Result().Cookies()[0].Secure).Should(BeTrue())
+		})
+
+		DescribeTable("refusing a malformed body",
+			func(body string) {
+				rec := signUp(body)
+				Ω(rec.Code).Should(Equal(http.StatusBadRequest))
+				Ω(rec.Result().Cookies()).Should(BeEmpty())
+				Ω(disco.GetSnapshot().Participants).Should(HaveLen(2))
+			},
+			Entry("truncated", `{"name": `),
+			Entry("a count that isn't a number", `{"name": "Jane", "email": "jane@example.com", "count": "2"}`),
+			Entry("no count", `{"name": "Jane", "email": "jane@example.com"}`),
+			Entry("nothing", ``),
+		)
+
+		It("returns 409 with the reason when the sign-up is refused, and sets no cookie", func() {
+			rec := signUp(`{"name": "Jane", "email": "nope", "count": 2}`)
+			Ω(rec.Code).Should(Equal(http.StatusConflict))
+			Ω(rec.Body.String()).Should(Equal("That doesn't look like an e-mail address"))
+			Ω(rec.Result().Cookies()).Should(BeEmpty())
+		})
+
+		It("can't be used to give the boss' commands", func() {
+			before := disco.GetSnapshot()
+			for _, command := range []string{"reset", "game_on", "no_game", "pause", "badger", "run_poll"} {
+				Ω(signUp(`{"commandType": "` + command + `"}`).Code).Should(Equal(http.StatusBadRequest))
+			}
+			Ω(signUp(`{"commandType": "set_count", "emailAddress": "onsijoe@gmail.com", "count": 9}`).Code).Should(Equal(http.StatusConflict))
+			Ω(signUp(`{"commandType": "game_on", "name": "Jane", "email": "jane@example.com", "count": 1}`).Code).Should(Equal(http.StatusOK))
+
+			after := disco.GetSnapshot()
+			Ω(after.State).Should(Equal(before.State))
+			Ω(after.Participants.CountFor("onsijoe@gmail.com")).Should(Equal(1))
+			Eventually(outbox.Emails).Should(HaveLen(1))
+			Consistently(outbox.Emails).Should(HaveLen(1))
+			Ω(outbox.LastEmail().To).Should(ConsistOf(mail.EmailAddress("Boss <boss@example.com>")))
+		})
+
+		It("is a 404 once the week has moved on", func() {
+			Ω(get("/saturday/not-the-guid", nil).Code).Should(Equal(http.StatusNotFound))
+			Ω(do(http.MethodPost, "/saturday/not-the-guid", janeJSON).Code).Should(Equal(http.StatusNotFound))
+			Ω(get("/saturday/", nil).Code).Should(Equal(http.StatusNotFound))
+			Ω(do(http.MethodPost, "/saturday/", janeJSON).Code).Should(Equal(http.StatusNotFound))
+			Ω(disco.GetSnapshot().Participants).Should(HaveLen(2))
 		})
 	})
 

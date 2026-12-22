@@ -20,3 +20,15 @@ I got an error while processing this email:
 Dashboard: {{.BossURL}}
 
 {{template "signature" .}}{{end}}
+
+/* player_signup */
+
+{{define "player_signup_subject"}}{{.Attachment.Name}}{{if .Attachment.Count}}: {{.Attachment.Count}} for{{else}} can't make it{{end}} Saturday {{.GameDate}}{{end}}
+
+{{define "player_signup_body"}}Hey Boss,
+
+I just got a sign-up from the web: {{.Attachment.Name}} ({{.Attachment.Email}}) {{if .Attachment.Count}}is in for {{.Attachment.Count}}{{else}}can't make it{{end}}.  If that looks wrong, fix it on the dashboard: {{template "dashboard_link" .}}
+
+{{template "boss_status" .}}
+
+{{template "signature" .}}{{end}}

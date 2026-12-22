@@ -110,6 +110,7 @@ type SaturdayDiscoSnapshot struct {
 	T                 time.Time          `json:"reference_time"`
 	ProcessedEmailIDs ProcessedEmailIDs  `json:"processed_email_ids"`
 	BossGUID          string             `json:"boss_guid"`
+	PlayerGUID        string             `json:"player_guid"`
 	Poll              bool               `json:"poll"`
 	LastBadgerAt      time.Time          `json:"last_badger_at"`
 }
@@ -121,6 +122,7 @@ func (s SaturdayDiscoSnapshot) dup() SaturdayDiscoSnapshot {
 		NextEvent:    s.NextEvent,
 		T:            s.T,
 		BossGUID:     s.BossGUID,
+		PlayerGUID:   s.PlayerGUID,
 		Poll:         s.Poll,
 		LastBadgerAt: s.LastBadgerAt,
 
@@ -138,7 +140,8 @@ type SaturdayDisco struct {
 	forecaster  weather.ForecasterInt
 	db          s3db.S3DBInt
 	commandC    chan Command
-	dashboardC  chan dashboardRequest
+	dashboardC  chan actorRequest[DashboardCommand, error]
+	signUpC     chan actorRequest[PlayerSignUp, signUpVerdict]
 	snapshotC   chan chan<- SaturdayDiscoSnapshot
 	templateC   chan chan<- TemplateData
 	config      config.Config
@@ -204,7 +207,8 @@ func NewSaturdayDisco(config config.Config, w io.Writer, alarmClock clock.AlarmC
 		forecaster:  forecaster,
 		db:          db,
 		commandC:    make(chan Command),
-		dashboardC:  make(chan dashboardRequest),
+		dashboardC:  make(chan actorRequest[DashboardCommand, error]),
+		signUpC:     make(chan actorRequest[PlayerSignUp, signUpVerdict]),
 		snapshotC:   make(chan chan<- SaturdayDiscoSnapshot),
 		templateC:   make(chan chan<- TemplateData),
 		w:           w,
@@ -268,6 +272,9 @@ func (s *SaturdayDisco) resume(snapshot SaturdayDiscoSnapshot) {
 		default:
 			s.Poll = true
 		}
+	}
+	if s.PlayerGUID == "" {
+		s.PlayerGUID = uuid.New().String()
 	}
 
 	switch snapshot.State {
@@ -386,6 +393,18 @@ func (s *SaturdayDisco) dance() {
 			err := s.handleDashboardCommand(request.command)
 			s.backup()
 			request.reply <- err
+		case request := <-s.signUpC:
+			s.log("{{yellow}}received a sign-up{{/}}")
+			changed, err := s.handlePlayerSignUp(request.command)
+			if err == nil {
+				s.backup()
+			}
+			data := s.emailData()
+			request.reply <- signUpVerdict{data: data, err: err}
+			if changed {
+				// Sent off the actor so that no page load or sign-up ever queues behind the mail API.
+				go s.sendEmailWithNoTransition(s.emailForBoss("player_signup", data.WithAttachment(request.command)))
+			}
 		case c := <-s.templateC:
 			c <- s.emailData()
 		case c := <-s.snapshotC:
@@ -597,6 +616,7 @@ func (s *SaturdayDisco) reset() {
 	s.NextEvent = time.Time{}
 	s.ProcessedEmailIDs = ProcessedEmailIDs{}
 	s.BossGUID = uuid.New().String()
+	s.PlayerGUID = uuid.New().String()
 	s.Poll = false
 	s.LastBadgerAt = time.Time{}
 	s.transitionTo(StatePending)
