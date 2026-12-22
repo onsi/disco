@@ -107,7 +107,7 @@ export class BossPage {
     }
 
     // A new `context` redraws the preview.
-    emailsSection(context, preview) {
+    emailsSection(context, preview, subjectHint) {
         return m("section#emails-section",
             m("h2", "This week's emails"),
             m(EmailEditor, {
@@ -115,6 +115,7 @@ export class BossPage {
                 drafts: this.drafts,
                 busy: this.busy,
                 context: context,
+                subjectHint: subjectHint,
                 onsave: (name) => this.saveDraft(name),
                 onstandard: (name) => this.standardEmail(name),
                 preview: preview,

@@ -37,10 +37,17 @@ func (e TemplateData) standardEmails() scoreboard.ListEmails {
 	return e.listEmails()
 }
 
+// The new-time warning goes on after the boss's own subject is in place, so it ends that one too.
+func (e TemplateData) listEmail(name EmailName, label string, subject string, design scoreboard.Email) scoreboard.ListEmail {
+	email := scoreboard.ListEmail{Name: name, Label: label, Subject: subject, Design: design}.Customized(e.Drafts)
+	email.Subject = e.withNewTime(email.Subject)
+	return email
+}
+
 func (e TemplateData) invitationEmail() scoreboard.ListEmail {
 	design := e.gameDesign(scoreboard.Asking, "🥏", "Who’s in?")
 	design.SignUp = e.signUp()
-	return scoreboard.ListEmail{Name: EmailInvitation, Label: "Invitation", Subject: e.invitationSubject(), Design: design}.Customized(e.Drafts)
+	return e.listEmail(EmailInvitation, "Invitation", e.invitationSubject(), design)
 }
 
 func (e TemplateData) badgerEmail() scoreboard.ListEmail {
@@ -49,19 +56,19 @@ func (e TemplateData) badgerEmail() scoreboard.ListEmail {
 	design.SignUp = e.signUp()
 	design.Players = e.publicPlayers()
 	design.Postscript = missedReply
-	return scoreboard.ListEmail{Name: EmailBadger, Label: "Badger", Subject: e.withNewTime("Last Call! " + e.GameDate), Design: design}.Customized(e.Drafts)
+	return e.listEmail(EmailBadger, "Badger", "Last Call! "+e.GameDate, design)
 }
 
 func (e TemplateData) gameOnEmail() scoreboard.ListEmail {
 	design := e.gameDesign(scoreboard.GameOn, "🎉", "GAME ON!")
 	design.Players = e.publicPlayers()
-	return scoreboard.ListEmail{Name: EmailGameOn, Label: "Game on", Subject: e.withNewTime("GAME ON THIS SATURDAY! " + e.GameDate), Design: design}.Customized(e.Drafts)
+	return e.listEmail(EmailGameOn, "Game on", "GAME ON THIS SATURDAY! "+e.GameDate, design)
 }
 
 func (e TemplateData) reminderEmail() scoreboard.ListEmail {
 	design := e.gameDesign(scoreboard.GameOn, "🥏", "Game on TODAY!")
 	design.Players = e.publicPlayers()
-	return scoreboard.ListEmail{Name: EmailReminder, Label: "Reminder", Subject: e.withNewTime("Reminder: GAME ON TODAY! " + e.GameDate), Design: design}.Customized(e.Drafts)
+	return e.listEmail(EmailReminder, "Reminder", "Reminder: GAME ON TODAY! "+e.GameDate, design)
 }
 
 func (e TemplateData) noGameEmail() scoreboard.ListEmail {
@@ -131,11 +138,12 @@ func (e TemplateData) withNewTime(subject string) string {
 	if e.timeChange() == "" {
 		return subject
 	}
-	return subject + " - NEW TIME " + e.GameTime
+	suffix := " - NEW TIME " + e.GameTime
+	return strings.TrimSuffix(subject, suffix) + suffix
 }
 
 func (e TemplateData) invitationSubject() string {
-	return e.withNewTime("Saturday Bible Park Frisbee " + e.GameDate)
+	return e.withNewTime(e.Drafts.Subject(EmailInvitation, "Saturday Bible Park Frisbee "+e.GameDate))
 }
 
 func (e TemplateData) signUp() *scoreboard.SignUp {

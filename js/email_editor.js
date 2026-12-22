@@ -4,7 +4,7 @@ const PREVIEW_DELAY = 300
 const QUICK_EMOJI = ["🥏", "🎉", "📣", "☀️", "❄️", "🌧️", "🦃", "🎄", "🎃", "🔥", "💪", "😕"]
 
 const noGIF = () => ({ url: "", alt: "", width: 0, height: 0 })
-const standard = () => ({ emoji: "", headline: "", message: "", gif: noGIF() })
+const standard = () => ({ subject: "", emoji: "", headline: "", message: "", gif: noGIF() })
 const same = (a, b) => JSON.stringify(a) == JSON.stringify(b)
 
 export class Drafts {
@@ -151,6 +151,7 @@ export class LivePreview {
                 error = e.message
             }
             if (request != this.request) return
+            shown && attrs.onshow && attrs.onshow(shown)
             this.shown = shown || this.shown
             this.failure = error && { name: name, message: error }
             m.redraw()
@@ -176,6 +177,7 @@ export class LivePreview {
 // `preview` and `searchGIFs` throw an Error whose message is shown to the boss; a new `context` redraws the preview; no `searchGIFs` means no search.
 export class EmailEditor {
     oninit() {
+        this.standardSubjects = {}
         this.pickingEmoji = false
         this.query = ""
         this.search = null
@@ -224,6 +226,22 @@ export class EmailEditor {
         return m(".emoji-row", { id: id }, QUICK_EMOJI.map(emoji =>
             m("button.emoji-pick", { "data-emoji": emoji, "aria-label": "Use " + emoji, onclick: () => onpick(emoji) }, emoji),
         ))
+    }
+
+    subject(email, draft, change, hint) {
+        return m(".editor-subject",
+            m("label", m("span.editor-label", "Subject"),
+                m("input#editor-subject", {
+                    type: "text",
+                    autocomplete: "off",
+                    // The preview knows what the page has chosen but not yet sent.
+                    placeholder: this.standardSubjects[email.name] || email.subject,
+                    value: draft.subject,
+                    oninput: (e) => change({ subject: e.target.value }),
+                }),
+            ),
+            hint && m(".editor-hint", { "data-test": "subject-hint" }, hint),
+        )
     }
 
     heading(email, draft, change) {
@@ -368,6 +386,7 @@ export class EmailEditor {
             this.tabs(attrs),
             m(".editor-columns",
                 m(".editor-form",
+                    this.subject(email, draft, change, attrs.subjectHint),
                     this.heading(email, draft, change),
                     this.message(draft, change),
                     this.gifs(attrs, draft, change),
@@ -380,6 +399,7 @@ export class EmailEditor {
                     draft: draft,
                     context: attrs.context,
                     preview: attrs.preview,
+                    onshow: (shown) => { this.standardSubjects[shown.name] = shown.standardSubject },
                 }),
             ),
         )

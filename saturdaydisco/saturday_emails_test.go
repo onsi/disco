@@ -19,6 +19,8 @@ var _ = Describe("Editing the week's emails on the Saturday dashboard", func() {
 	var dashboardURL string
 
 	const previewFrame = "#editor-preview iframe"
+	const previewSubject = "#editor-preview .preview-subject"
+	const subjectHint = `[data-test="subject-hint"]`
 
 	haveHTML := func(matcher OmegaMatcher) OmegaMatcher {
 		return b.HaveAttribute("srcdoc", matcher)
@@ -63,6 +65,9 @@ var _ = Describe("Editing the week's emails on the Saturday dashboard", func() {
 		openEditor()
 		Eventually(".editor-tab").Should(b.EachHaveInnerText(Equal([]string{"Invitation", "Badger", "Game on", "No game", "Reminder"})))
 		Eventually(tab(EmailInvitation)).Should(b.HaveAttribute("aria-pressed", "true"))
+		Eventually("#editor-subject").Should(And(b.HaveValue(""), b.HaveAttribute("placeholder", "Saturday Bible Park Frisbee 9/30")))
+		Eventually("#editor-subject").Should(b.BeAbove("#editor-headline"))
+		Eventually(subjectHint).ShouldNot(b.Exist())
 		Eventually("#editor-emoji").Should(And(b.HaveValue(""), b.HaveAttribute("placeholder", "🥏")))
 		Eventually("#editor-headline").Should(And(b.HaveValue(""), b.HaveAttribute("placeholder", "Who’s in?")))
 		Eventually("#editor-status").Should(b.HaveInnerText("This is the standard email"))
@@ -72,7 +77,8 @@ var _ = Describe("Editing the week's emails on the Saturday dashboard", func() {
 
 		selectTab(EmailReminder)
 		Eventually("#editor-headline").Should(b.HaveAttribute("placeholder", "Game on TODAY!"))
-		Eventually("#editor-preview .preview-subject").Should(b.HaveInnerText("Subject: Reminder: GAME ON TODAY! 9/30"))
+		Eventually(previewSubject).Should(b.HaveInnerText("Subject: Reminder: GAME ON TODAY! 9/30"))
+		Eventually("#editor-subject").Should(b.HaveAttribute("placeholder", "Reminder: GAME ON TODAY! 9/30"))
 	})
 
 	It("previews the real email as the boss types, in a sandbox, without saving", func() {
@@ -164,6 +170,33 @@ var _ = Describe("Editing the week's emails on the Saturday dashboard", func() {
 			b.Navigate(dashboardURL)
 			Eventually("#editor-headline").Should(b.HaveValue("Burn off the turkey"))
 			Eventually(previewFrame).Should(haveHTML(ContainSubstring("Burn off the turkey")))
+		})
+
+		It("previews, saves and shows again a subject of the boss's own, and goes back to the standard one", func() {
+			openEditor()
+			b.SetValue("#editor-subject", "Turkey bowl")
+			Eventually(previewSubject).Should(b.HaveInnerText("Subject: Turkey bowl"))
+			Eventually("#editor-status").Should(b.HaveInnerText("Unsaved changes"))
+			Ω(saved()).Should(BeEmpty())
+
+			b.Click("#editor-save")
+			Eventually("#editor-status").Should(b.HaveInnerText("Customized and saved"))
+			Ω(saved()).Should(Equal(Drafts{EmailInvitation: {Subject: "Turkey bowl"}}))
+			Eventually(tab(EmailInvitation) + " .customized-mark").Should(b.Exist())
+			Eventually("#sends-poll").Should(b.HaveInnerText(ContainSubstring("✏️ customized")))
+
+			b.Navigate(dashboardURL)
+			Eventually("#editor-subject").Should(And(b.HaveValue("Turkey bowl"), b.HaveAttribute("placeholder", "Saturday Bible Park Frisbee 9/30")))
+			Eventually(previewSubject).Should(b.HaveInnerText("Subject: Turkey bowl"))
+			b.Click("#toggle-preview-poll")
+			Eventually("#preview-poll .preview-subject").Should(b.HaveInnerText("Subject: Turkey bowl"))
+
+			b.Click("#editor-standard")
+			Eventually("#editor-status").Should(b.HaveInnerText("This is the standard email"))
+			Eventually("#editor-subject").Should(b.HaveValue(""))
+			Eventually(previewSubject).Should(b.HaveInnerText("Subject: Saturday Bible Park Frisbee 9/30"))
+			Eventually("#preview-poll .preview-subject").Should(b.HaveInnerText("Subject: Saturday Bible Park Frisbee 9/30"))
+			Ω(saved()).Should(BeEmpty())
 		})
 
 		It("keeps what the boss types while the save is in flight", func() {
@@ -410,7 +443,7 @@ var _ = Describe("Editing the week's emails on the Saturday dashboard", func() {
 		b.Click("#gif-go")
 		Eventually(".gif-result").Should(b.HaveCount(3))
 		Eventually(`document.documentElement.scrollWidth`).Should(b.EvaluateTo(BeNumerically("==", 375)))
-		for _, inside := range []string{".editor-tabs", ".editor-heading", ".toolbar", ".gif-results", ".editor-actions", "#editor-preview"} {
+		for _, inside := range []string{".editor-tabs", "#editor-subject", ".editor-heading", ".toolbar", ".gif-results", ".editor-actions", "#editor-preview"} {
 			Eventually("#emails-section").Should(b.Encloses(inside))
 		}
 		Eventually("#editor-preview").Should(b.BeBelow(".editor-form"))

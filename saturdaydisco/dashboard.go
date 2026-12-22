@@ -283,7 +283,20 @@ func (e TemplateData) Allowed() Allowed {
 }
 
 func (e TemplateData) PreviewDraft(name EmailName, draft scoreboard.Draft) (scoreboard.Preview, error) {
-	return e.standardEmails().PreviewDraft(name, draft)
+	standards := e.standardEmails()
+	standard, err := standards.Named(name)
+	if err != nil {
+		return scoreboard.Preview{}, err
+	}
+	// The other saved drafts stay in: the invitation's subject is in the reply link the badger carries.
+	e.Drafts, err = standards.SaveDraft(e.Drafts, name, draft)
+	if err != nil {
+		return scoreboard.Preview{}, err
+	}
+	email, err := e.listEmails().Named(name)
+	preview := email.Preview()
+	preview.StandardSubject = standard.Subject
+	return preview, err
 }
 
 func (e TemplateData) Previews() map[EmailName]scoreboard.Preview {

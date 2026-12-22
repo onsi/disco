@@ -10,6 +10,13 @@ type EmailName string
 // Drafts holds only the emails the boss customized.
 type Drafts map[EmailName]Draft
 
+func (d Drafts) Subject(name EmailName, standard string) string {
+	if custom := d[name].Subject; custom != "" {
+		return custom
+	}
+	return standard
+}
+
 type ListEmail struct {
 	Name    EmailName
 	Label   string
@@ -21,8 +28,9 @@ type ListEmail struct {
 type ListEmails []ListEmail
 
 type Preview struct {
-	Subject string `json:"subject"`
-	HTML    string `json:"html"`
+	Subject         string `json:"subject"`
+	StandardSubject string `json:"standardSubject,omitempty"`
+	HTML            string `json:"html"`
 	// Note tells the boss how the preview differs from what would be sent.
 	Note string `json:"note,omitempty"`
 }
@@ -30,11 +38,13 @@ type Preview struct {
 type StandardEmail struct {
 	Name     EmailName `json:"name"`
 	Label    string    `json:"label"`
+	Subject  string    `json:"subject"`
 	Emoji    string    `json:"emoji"`
 	Headline string    `json:"headline"`
 }
 
 func (l ListEmail) Customized(drafts Drafts) ListEmail {
+	l.Subject = drafts.Subject(l.Name, l.Subject)
 	l.Design = l.Design.WithDraft(drafts[l.Name])
 	return l
 }
@@ -67,7 +77,7 @@ func (l ListEmails) PreviewDraft(name EmailName, draft Draft) (Preview, error) {
 func (l ListEmails) Standards() []StandardEmail {
 	out := []StandardEmail{}
 	for _, email := range l {
-		out = append(out, StandardEmail{Name: email.Name, Label: email.Label, Emoji: email.Design.Emoji, Headline: email.Design.Headline})
+		out = append(out, StandardEmail{Name: email.Name, Label: email.Label, Subject: email.Subject, Emoji: email.Design.Emoji, Headline: email.Design.Headline})
 	}
 	return out
 }

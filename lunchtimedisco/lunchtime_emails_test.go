@@ -218,6 +218,25 @@ sedenverultimate.net (https://www.sedenverultimate.net)`)))
 			Ω(preview.Subject).Should(Equal(email.Subject))
 			Ω(preview.HTML).Should(Equal(email.HTML))
 		})
+
+		It("sends the boss's subject as written, still replying to it, and keeps the thread's for the rest", func() {
+			web.disco.HandleIncomingEmail(send(CommandAdminInvite))
+			Eventually(web.disco.GetSnapshot).Should(HaveField("ThreadEmail.IsZero()", BeFalse()))
+			id := web.disco.GetSnapshot().ThreadEmail.MessageID
+			web.saveDraft(EmailGameOn, scoreboard.Draft{Subject: "Turkey bowl"})
+
+			email := sendAny(EmailGameOn)
+			Ω(email).Should(HaveSubject("Turkey bowl"))
+			Ω(email.InReplyTo).Should(Equal(id))
+			preview, err := web.disco.TemplateData().PreviewDraft(EmailGameOn, scoreboard.Draft{Subject: "Turkey bowl"}, GameChoice{})
+			Ω(err).ShouldNot(HaveOccurred())
+			Ω(preview.Subject).Should(Equal("Turkey bowl"))
+			Ω(preview.StandardSubject).Should(Equal("Re: Lunchtime Bible Park Frisbee - Week of 9/25"))
+
+			email = sendAny(EmailNoGame)
+			Ω(email).Should(HaveSubject("Re: Lunchtime Bible Park Frisbee - Week of 9/25"))
+			Ω(email.InReplyTo).Should(Equal(id))
+		})
 	})
 
 	Describe("the boss's emails", func() {
@@ -282,6 +301,11 @@ sedenverultimate.net (https://www.sedenverultimate.net)`)))
 			email := sendAny(name)
 			Ω(email).Should(beCustomized())
 			Ω(email).ShouldNot(HaveHTML(ContainSubstring("still looking for players")))
+		}}, allSix...)...)
+
+		DescribeTable("give the email they're for its subject, on one line", append([]any{func(name EmailName) {
+			web.saveDraft(name, scoreboard.Draft{Subject: " Turkey\nbowl "})
+			Ω(sendAny(name)).Should(HaveSubject("Turkey bowl"))
 		}}, allSix...)...)
 
 		DescribeTable("leave the other emails alone", append([]any{func(name EmailName) {
@@ -426,12 +450,14 @@ sedenverultimate.net (https://www.sedenverultimate.net)`)))
 				example := preview(name, GameChoice{})
 				Ω(example.Note).Should(ContainSubstring("This is an example"))
 				Ω(example.Subject).Should(Equal(prefix + "Wednesday 9/27 at 11:00am"))
+				Ω(example.StandardSubject).Should(Equal(prefix + "(the game’s day and time)"))
 				Ω(readable(example)).Should(ContainSubstring("Onsi and Jane"))
 
 				By("following the choice")
 				chosen := preview(name, GameChoice{GameOnGameKey: "A", GameOnAdjustedTime: " 10:15am\n"})
 				Ω(chosen.Note).Should(BeEmpty())
 				Ω(chosen.Subject).Should(Equal(prefix + "Tuesday 9/26 at 10:15am"))
+				Ω(chosen.StandardSubject).Should(Equal(chosen.Subject))
 				Ω(readable(chosen)).Should(And(ContainSubstring(">10:15am<"), ContainSubstring("1 player"), Not(ContainSubstring("Jane"))))
 
 				By("using the game that was called")
@@ -439,6 +465,7 @@ sedenverultimate.net (https://www.sedenverultimate.net)`)))
 				called := preview(name, GameChoice{})
 				Ω(called.Note).Should(BeEmpty())
 				Ω(called.Subject).Should(Equal(prefix + "Wednesday 9/27 at 11:30am"))
+				Ω(called.StandardSubject).Should(Equal(called.Subject))
 			},
 			Entry(nil, EmailGameOn, "GAME ON! "),
 			Entry(nil, EmailReminder, "Reminder: GAME ON TODAY! "),

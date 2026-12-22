@@ -44,6 +44,10 @@ func (e TemplateData) PreviewDraft(name EmailName, draft scoreboard.Draft, choic
 		e.GameOnGame = e.Games.Game(choice.GameOnGameKey)
 		e.GameOnAdjustedTime = choice.GameOnAdjustedTime
 	}
+	standard, err := e.standardEmails().Named(name)
+	if err != nil {
+		return scoreboard.Preview{}, err
+	}
 	note := ""
 	if e.GameOnGame.IsZero() && (name == EmailGameOn || name == EmailReminder) {
 		e.GameOnGame = e.Games.MostPlayers()
@@ -52,6 +56,7 @@ func (e TemplateData) PreviewDraft(name EmailName, draft scoreboard.Draft, choic
 	}
 	preview, err := e.standardEmails().PreviewDraft(name, draft)
 	preview.Note = note
+	preview.StandardSubject = standard.Subject
 	return preview, err
 }
 
@@ -75,6 +80,14 @@ func (e TemplateData) listEmail(name EmailName, label string, subject string, de
 	return scoreboard.ListEmail{Name: name, Label: label, Subject: subject, Design: design}.Customized(e.Drafts)
 }
 
+// A game on or reminder only goes out with a game, so only the editor's placeholder shows the stand-in.
+func (e TemplateData) subjectGameTime() string {
+	if e.GameOnGame.IsZero() {
+		return "(the game’s day and time)"
+	}
+	return e.GameOnGameFullStartTime()
+}
+
 func (e TemplateData) invitationEmail() scoreboard.ListEmail {
 	return e.listEmail(EmailInvitation, "Invitation", "Lunchtime Bible Park Frisbee - Week of "+e.WeekOf,
 		e.askingDesign("🥗", "Lunch frisbee?"))
@@ -91,7 +104,7 @@ func (e TemplateData) badgerEmail() scoreboard.ListEmail {
 }
 
 func (e TemplateData) gameOnEmail() scoreboard.ListEmail {
-	return e.listEmail(EmailGameOn, "Game on", "GAME ON! "+e.GameOnGameFullStartTime(), e.gameOnDesign("🎉", "GAME ON!"))
+	return e.listEmail(EmailGameOn, "Game on", "GAME ON! "+e.subjectGameTime(), e.gameOnDesign("🎉", "GAME ON!"))
 }
 
 func (e TemplateData) noGameEmail() scoreboard.ListEmail {
@@ -99,7 +112,7 @@ func (e TemplateData) noGameEmail() scoreboard.ListEmail {
 }
 
 func (e TemplateData) reminderEmail() scoreboard.ListEmail {
-	return e.listEmail(EmailReminder, "Reminder", "Reminder: GAME ON TODAY! "+e.GameOnGameFullStartTime(), e.gameOnDesign("🥏", "Game on TODAY!"))
+	return e.listEmail(EmailReminder, "Reminder", "Reminder: GAME ON TODAY! "+e.subjectGameTime(), e.gameOnDesign("🥏", "Game on TODAY!"))
 }
 
 func (e TemplateData) design(tone scoreboard.Tone, emoji string, headline string) scoreboard.Email {

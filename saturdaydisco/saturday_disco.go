@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	stdlibhtml "html"
 	"io"
 	"maps"
 	"strings"
@@ -369,8 +370,10 @@ func (s *SaturdayDisco) emailForBoss(name string, data TemplateData, previews ..
 		WithSubject(renderSubject(name, data)).
 		WithBody(mail.Markdown(renderBody(name, data)))
 	for _, preview := range previews {
+		heading := strings.Title(preview.Label) + " Email - Subject: " + preview.Subject
+		// The subject is the boss's own words, which markdown would rewrite.
 		email = email.
-			AndBody(mail.Markdown("---\n\n**" + strings.Title(preview.Label) + " Email - Subject: " + preview.Subject + "**")).
+			AndBody(mail.Rendered{Text: "---\n\n" + heading, HTML: "<hr>\n\n<p><strong>" + stdlibhtml.EscapeString(heading) + "</strong></p>\n"}).
 			AndBody(preview.Design.Body())
 	}
 	return email

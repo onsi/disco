@@ -11,6 +11,7 @@ import (
 )
 
 const (
+	MaxSubjectLength  = 150
 	MaxEmojiLength    = 16
 	MaxHeadlineLength = 60
 	MaxMessageLength  = 5000
@@ -18,6 +19,7 @@ const (
 
 // Draft is what the boss changes about an email: an empty field keeps the standard one.
 type Draft struct {
+	Subject  string `json:"subject"`
 	Emoji    string `json:"emoji"`
 	Headline string `json:"headline"`
 	Message  string `json:"message"`
@@ -38,6 +40,8 @@ func (d Draft) IsEmpty() bool {
 
 // Tidy trims the draft, and refuses one that can't be sent.
 func (d Draft) Tidy() (Draft, error) {
+	// A line break in a subject would let it add headers of its own.
+	d.Subject = strings.Join(strings.Fields(d.Subject), " ")
 	d.Emoji = strings.TrimSpace(d.Emoji)
 	d.Headline = strings.TrimSpace(d.Headline)
 	d.Message = strings.TrimSpace(d.Message)
@@ -51,6 +55,7 @@ func (d Draft) Tidy() (Draft, error) {
 		value string
 		max   int
 	}{
+		{"subject", d.Subject, MaxSubjectLength},
 		{"emoji", d.Emoji, MaxEmojiLength},
 		{"headline", d.Headline, MaxHeadlineLength},
 		{"message", d.Message, MaxMessageLength},

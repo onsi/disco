@@ -56,6 +56,9 @@
         height: clamp(720px, 100vh - 90px, 1100px);
     }
 }
+.editor-subject {
+    margin-bottom: 8px;
+}
 .editor-heading {
     display: flex;
     flex-flow: row nowrap;

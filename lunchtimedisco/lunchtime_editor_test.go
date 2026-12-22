@@ -16,6 +16,8 @@ var _ = Describe("Editing the week's emails on the lunchtime boss page", func() 
 	var web *lunchtimeWeb
 
 	const editorPreview = "#editor-preview iframe"
+	const previewSubject = "#editor-preview .preview-subject"
+	const subjectHint = `[data-test="subject-hint"]`
 	const sendPreview = "#preview-message iframe"
 	const confirm = "button.confirm-message"
 	const sent = ".message.success"
@@ -56,15 +58,16 @@ var _ = Describe("Editing the week's emails on the lunchtime boss page", func() 
 	It("starts from the six standard emails", func() {
 		openPage()
 		Eventually(".editor-tab").Should(b.EachHaveInnerText(Equal([]string{"Invitation", "No invitation", "Badger", "Game on", "No game", "Reminder"})))
-		for email, standard := range map[EmailName][2]string{
-			EmailInvitation:   {"🥗", "Lunch frisbee?"},
-			EmailNoInvitation: {"😕", "No lunch game"},
-			EmailBadger:       {"📣", "We need players!"},
-			EmailGameOn:       {"🎉", "GAME ON!"},
-			EmailNoGame:       {"😕", "No lunch game"},
-			EmailReminder:     {"🥏", "Game on TODAY!"},
+		for email, standard := range map[EmailName][3]string{
+			EmailInvitation:   {"🥗", "Lunch frisbee?", "Lunchtime Bible Park Frisbee - Week of 9/25"},
+			EmailNoInvitation: {"😕", "No lunch game", "No Lunchtime Bible Park Frisbee This Week"},
+			EmailBadger:       {"📣", "We need players!", "Need more players for Lunchtime game - week of 9/25"},
+			EmailGameOn:       {"🎉", "GAME ON!", "GAME ON! (the game’s day and time)"},
+			EmailNoGame:       {"😕", "No lunch game", "No Lunchtime Game This Week"},
+			EmailReminder:     {"🥏", "Game on TODAY!", "Reminder: GAME ON TODAY! (the game’s day and time)"},
 		} {
 			selectTab(email)
+			Eventually("#editor-subject").Should(b.HaveAttribute("placeholder", standard[2]))
 			Eventually("#editor-emoji").Should(b.HaveAttribute("placeholder", standard[0]))
 			Eventually("#editor-headline").Should(b.HaveAttribute("placeholder", standard[1]))
 			Eventually(editorPreview).Should(haveHTML(ContainSubstring(standard[1])))
@@ -92,6 +95,35 @@ var _ = Describe("Editing the week's emails on the lunchtime boss page", func() 
 		Eventually("#editor-status").Should(b.HaveInnerText("This is the standard email"))
 		Ω(web.disco.GetSnapshot().Drafts).Should(BeEmpty())
 		Ω(web.outbox.Emails()).Should(BeEmpty())
+	})
+
+	It("previews, saves and shows again a subject of the boss's own, warning that it starts a new conversation", func() {
+		openPage()
+		Eventually(subjectHint).Should(b.HaveInnerText("A new subject starts a new conversation in Gmail."))
+		b.SetValue("#editor-subject", "Turkey bowl")
+		Eventually(previewSubject).Should(b.HaveInnerText("Subject: Turkey bowl"))
+		b.Click("#editor-save")
+		Eventually("#editor-status").Should(b.HaveInnerText("Customized and saved"))
+		Ω(web.disco.GetSnapshot().Drafts).Should(Equal(scoreboard.Drafts{EmailInvitation: {Subject: "Turkey bowl"}}))
+
+		openPage()
+		Eventually("#editor-subject").Should(b.HaveValue("Turkey bowl"))
+		Eventually(previewSubject).Should(b.HaveInnerText("Subject: Turkey bowl"))
+		b.Click("#editor-standard")
+		Eventually("#editor-status").Should(b.HaveInnerText("This is the standard email"))
+		Eventually("#editor-subject").Should(b.HaveValue(""))
+		Eventually(previewSubject).Should(b.HaveInnerText("Subject: Lunchtime Bible Park Frisbee - Week of 9/25"))
+		Ω(web.disco.GetSnapshot().Drafts).Should(BeEmpty())
+	})
+
+	It("offers the thread's subject as the standard one once there's a thread", func() {
+		web.command(BossCommand{CommandType: CommandAdminBadger})
+		web.disco.HandleIncomingEmail(web.outbox.LastEmail())
+		Eventually(web.disco.GetSnapshot).Should(HaveField("ThreadEmail.IsZero()", BeFalse()))
+		openPage()
+		Eventually("#editor-subject").Should(b.HaveAttribute("placeholder", "Re: Need more players for Lunchtime game - week of 9/25"))
+		b.SetValue("#editor-subject", "Turkey bowl")
+		Eventually(previewSubject).Should(b.HaveInnerText("Subject: Turkey bowl"))
 	})
 
 	It("finds GIFs", func() {
@@ -136,6 +168,7 @@ var _ = Describe("Editing the week's emails on the lunchtime boss page", func() 
 				Eventually(preview + ` [data-test="preview-note"]`).Should(b.HaveInnerText(ContainSubstring("This is an example")))
 				Eventually(preview + " .preview-subject").Should(b.HaveInnerText("Subject: GAME ON! Wednesday 9/27 at 11:00am"))
 			}
+			Eventually("#editor-subject").Should(b.HaveAttribute("placeholder", "GAME ON! (the game’s day and time)"))
 			Eventually(confirm).Should(b.HaveProperty("disabled", true))
 
 			b.Click("#game-option-A")
@@ -143,12 +176,14 @@ var _ = Describe("Editing the week's emails on the lunchtime boss page", func() 
 				Eventually(preview + " .preview-subject").Should(b.HaveInnerText("Subject: GAME ON! Tuesday 9/26 at 10:00am"))
 				Eventually(preview + ` [data-test="preview-note"]`).ShouldNot(b.Exist())
 			}
+			Eventually("#editor-subject").Should(b.HaveAttribute("placeholder", "GAME ON! Tuesday 9/26 at 10:00am"))
 
 			b.SetValue("#override-start-time", "10:15am")
 			for _, preview := range []string{"#preview-message", "#editor-preview"} {
 				Eventually(preview + " .preview-subject").Should(b.HaveInnerText("Subject: GAME ON! Tuesday 9/26 at 10:15am"))
 				Eventually(preview + " iframe").Should(haveHTML(And(ContainSubstring(">10:15am<"), ContainSubstring("1 player"))))
 			}
+			Eventually("#editor-subject").Should(b.HaveAttribute("placeholder", "GAME ON! Tuesday 9/26 at 10:15am"))
 			Ω(web.disco.GetSnapshot().GameOnGameKey).Should(BeEmpty())
 
 			b.Click(confirm)
@@ -250,7 +285,7 @@ var _ = Describe("Editing the week's emails on the lunchtime boss page", func() 
 		b.Click("#toggle-preview-message")
 		Eventually(sendPreview).Should(b.Exist())
 		Eventually(`document.documentElement.scrollWidth`).Should(b.EvaluateTo(BeNumerically("==", 390)))
-		for _, inside := range []string{".editor-tabs", ".toolbar", ".editor-actions", "#editor-preview"} {
+		for _, inside := range []string{".editor-tabs", "#editor-subject", ".toolbar", ".editor-actions", "#editor-preview"} {
 			Eventually("#emails-section").Should(b.Encloses(inside))
 		}
 		Eventually("#page").Should(b.Encloses("#preview-message"))

@@ -2191,13 +2191,129 @@ var _ = Describe("SaturdayDisco", func() {
 					}
 					Ω(json.Unmarshal([]byte(disco.TemplateData().JSONForBoss()), &data)).Should(Succeed())
 					Ω(data.Emails).Should(HaveExactElements(
-						Equal(map[string]string{"name": "invitation", "label": "Invitation", "emoji": "🥏", "headline": "Who’s in?"}),
-						Equal(map[string]string{"name": "badger", "label": "Badger", "emoji": "📣", "headline": "Last call!"}),
-						Equal(map[string]string{"name": "game_on", "label": "Game on", "emoji": "🎉", "headline": "GAME ON!"}),
-						Equal(map[string]string{"name": "no_game", "label": "No game", "emoji": "😕", "headline": "No game"}),
-						Equal(map[string]string{"name": "reminder", "label": "Reminder", "emoji": "🥏", "headline": "Game on TODAY!"}),
+						Equal(map[string]string{"name": "invitation", "label": "Invitation", "subject": "Saturday Bible Park Frisbee " + gameDate + testConfig.NewTime, "emoji": "🥏", "headline": "Who’s in?"}),
+						Equal(map[string]string{"name": "badger", "label": "Badger", "subject": "Last Call! " + gameDate + testConfig.NewTime, "emoji": "📣", "headline": "Last call!"}),
+						Equal(map[string]string{"name": "game_on", "label": "Game on", "subject": "GAME ON THIS SATURDAY! " + gameDate + testConfig.NewTime, "emoji": "🎉", "headline": "GAME ON!"}),
+						Equal(map[string]string{"name": "no_game", "label": "No game", "subject": "No Saturday Game This Week " + gameDate, "emoji": "😕", "headline": "No game"}),
+						Equal(map[string]string{"name": "reminder", "label": "Reminder", "subject": "Reminder: GAME ON TODAY! " + gameDate + testConfig.NewTime, "emoji": "🥏", "headline": "Game on TODAY!"}),
 					))
 					Ω(data.Drafts).Should(Equal(Drafts{EmailGameOn: turkey}))
+				})
+
+				Describe("the subject", func() {
+					subject := func(text string) scoreboard.Draft { return scoreboard.Draft{Subject: text} }
+					setSubject := func(email EmailName, text string) {
+						GinkgoHelper()
+						Ω(saveDraft(email, subject(text))).Should(Succeed())
+					}
+
+					DescribeTable("is the boss's in every list email, with any new start time after it when there's a game",
+						func(email EmailName, aboutAGame bool, send func()) {
+							setSubject(email, " Turkey\nbowl ")
+							send()
+							Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+							expected := "Turkey bowl"
+							if aboutAGame {
+								expected += testConfig.NewTime
+							}
+							Ω(le()).Should(HaveSubject(expected))
+						},
+						Entry("the invitation", EmailInvitation, true, func() { startPoll() }),
+						Entry("the badger", EmailBadger, true, func() {
+							startPoll()
+							Ω(dash(DashboardCommand{CommandType: DashboardBadger})).Should(Succeed())
+						}),
+						Entry("game on now", EmailGameOn, true, func() {
+							Ω(dash(DashboardCommand{CommandType: DashboardGameOn})).Should(Succeed())
+						}),
+						Entry("no game now", EmailNoGame, false, func() {
+							Ω(dash(DashboardCommand{CommandType: DashboardNoGame})).Should(Succeed())
+						}),
+						Entry("the reminder", EmailReminder, true, func() {
+							Ω(dash(DashboardCommand{CommandType: DashboardGameOn})).Should(Succeed())
+							fire(StateReminderSent)
+						}),
+					)
+
+					It("is the boss's in the game on Disco sends on its own on Friday", func() {
+						setSubject(EmailGameOn, "Turkey bowl")
+						fire(StatePlanSent)
+						fire(StateGameOnSent)
+						Ω(clock.Time()).Should(BeOn(time.Friday, 6, testConfig.Offset))
+						Ω(le()).Should(BeSentTo(conf.SaturdayDiscoList))
+						Ω(le()).Should(HaveSubject("Turkey bowl" + testConfig.NewTime))
+					})
+
+					It("doesn't say NEW TIME twice when the boss already ended with it", func() {
+						setSubject(EmailInvitation, "Turkey bowl - NEW TIME 10:30am")
+						startPoll()
+						Ω(le()).Should(HaveSubject("Turkey bowl - NEW TIME 10:30am"))
+						expectSignUpLinks(le(), disco.GetSnapshot().PlayerGUID, "Turkey bowl - NEW TIME 10:30am")
+					})
+
+					It("is what a reply from the invitation or the badger is addressed with", func() {
+						setSubject(EmailInvitation, "Turkey bowl & pie+")
+						setSubject(EmailBadger, "Hurry")
+						startPoll()
+						sent := le().Subject
+						Ω(sent).Should(Equal("Turkey bowl & pie+" + testConfig.NewTime))
+						expectSignUpLinks(le(), disco.GetSnapshot().PlayerGUID, sent)
+						Ω(dash(DashboardCommand{CommandType: DashboardBadger})).Should(Succeed())
+						Ω(le()).Should(HaveSubject("Hurry" + testConfig.NewTime))
+						expectSignUpLinks(le(), disco.GetSnapshot().PlayerGUID, sent)
+					})
+
+					It("is shown to the boss as typed in the nudge and in an approval request", func() {
+						const typed = `"Turkey" *bowl* <b> [here](http://x.com)`
+						setSubject(EmailBadger, typed)
+						setSubject(EmailGameOn, typed)
+						startPoll()
+						outbox.Clear()
+						shown := func(label string) OmegaMatcher {
+							heading := label + " Email - Subject: " + typed + testConfig.NewTime
+							return And(
+								HaveText(ContainSubstring("---\n\n"+heading+"\n\n")),
+								HaveHTML(ContainSubstring("<hr>\n\n<p><strong>"+html.EscapeString(heading)+"</strong></p>\n")),
+							)
+						}
+						fire(StateAwaitingCall)
+						Ω(le()).Should(BeSentTo(conf.BossEmail))
+						Ω(le()).Should(shown("Badger"))
+						setCount(playerEmail, 8)
+						outbox.Clear()
+						fire(StateRequestedGameOnApproval)
+						Ω(le()).Should(BeSentTo(conf.BossEmail))
+						Ω(le()).Should(shown("Game On"))
+					})
+
+					It("is previewed as it would be sent, next to the standard one", func() {
+						setSubject(EmailGameOn, "Saved")
+						preview, err := disco.TemplateData().PreviewDraft(EmailGameOn, subject(" Turkey\nbowl "))
+						Ω(err).ShouldNot(HaveOccurred())
+						Ω(preview.Subject).Should(Equal("Turkey bowl" + testConfig.NewTime))
+						Ω(preview.StandardSubject).Should(Equal("GAME ON THIS SATURDAY! " + gameDate + testConfig.NewTime))
+
+						preview, err = disco.TemplateData().PreviewDraft(EmailGameOn, scoreboard.Draft{})
+						Ω(err).ShouldNot(HaveOccurred())
+						Ω(preview.Subject).Should(Equal("GAME ON THIS SATURDAY! " + gameDate + testConfig.NewTime))
+						Ω(disco.GetSnapshot().Drafts).Should(Equal(Drafts{EmailGameOn: {Subject: "Saved"}}))
+
+						_, err = disco.TemplateData().PreviewDraft(EmailGameOn, subject(strings.Repeat("x", 151)))
+						Ω(err).Should(MatchError(ContainSubstring("the subject is too long")))
+					})
+
+					It("previews the reply link with the saved invitation's subject, or the one being tried", func() {
+						replyWith := func(text string) OmegaMatcher {
+							return ContainSubstring("?subject=" + strings.ReplaceAll(neturl.QueryEscape("Re: "+text+testConfig.NewTime), "+", "%20") + "&amp;body=in")
+						}
+						setSubject(EmailInvitation, "Saved")
+						badger, err := disco.TemplateData().PreviewDraft(EmailBadger, scoreboard.Draft{})
+						Ω(err).ShouldNot(HaveOccurred())
+						Ω(badger.HTML).Should(replyWith("Saved"))
+						invitation, err := disco.TemplateData().PreviewDraft(EmailInvitation, subject("Tried"))
+						Ω(err).ShouldNot(HaveOccurred())
+						Ω(invitation.HTML).Should(replyWith("Tried"))
+					})
 				})
 			})
 
