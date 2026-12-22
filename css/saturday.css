@@ -1,5 +1,5 @@
 @import url("./lunchtime.css");
-@import url("./email_editor.css");
+@import url("./boss_page.css");
 #content {
     min-width: 0;
     padding-bottom: 40px;
@@ -48,17 +48,6 @@ input[type="number"] {
     min-height: 48px;
     margin: 0;
 }
-.hint {
-    color: #666;
-    font-size: 0.9em;
-    margin: 4px 0 8px 0;
-}
-.banner {
-    padding: 14px;
-    border-radius: 10px;
-    margin: 10px 0;
-    font-weight: bold;
-}
 .banner.poll {
     background-color: var(--yellow);
     color: #000;
@@ -71,19 +60,6 @@ input[type="number"] {
 .banner.unknown {
     background-color: #eee;
     color: #555;
-}
-.banner.error {
-    position: sticky;
-    top: 0;
-    z-index: 10;
-    background-color: var(--red);
-    color: white;
-    overflow-wrap: anywhere;
-}
-.banner.error button {
-    margin-top: 8px;
-    background-color: white;
-    color: var(--red);
 }
 #game-when {
     font-size: 1.2em;
@@ -129,30 +105,6 @@ input[type="number"] {
     border-radius: 10px;
     padding: 12px;
     margin: 12px 0;
-}
-.preview-toggle {
-    display: block;
-    width: 100%;
-    margin: 6px 0;
-    background-color: #fff;
-    color: #333;
-}
-.email-sent {
-    margin: 8px 0;
-}
-.email-sent-summary {
-    display: flex;
-    flex-flow: row wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0 10px;
-}
-.text-button {
-    background: none;
-    border: 0;
-    color: #1c7a49;
-    text-decoration: underline;
-    padding: 10px 0;
 }
 #total {
     font-size: 1.2em;

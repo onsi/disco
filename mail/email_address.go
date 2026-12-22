@@ -59,3 +59,18 @@ func (e EmailAddress) Address() string {
 func (e EmailAddress) Equals(other EmailAddress) bool {
 	return strings.ToLower(e.Address()) == strings.ToLower(other.Address())
 }
+
+// PublicName is a first name that other players may see: a display name is sometimes the address itself, which they mustn't.
+func (e EmailAddress) PublicName() string {
+	if name := withoutAddress(e.Name()); name != "" {
+		return name
+	}
+	return withoutAddress(e.Address())
+}
+
+func withoutAddress(name string) string {
+	const wrapping = `"'“”‘’<>()[] `
+	name, _, _ = strings.Cut(strings.Trim(name, wrapping), "@")
+	name, _, _ = strings.Cut(name, "<")
+	return strings.Trim(name, wrapping)
+}

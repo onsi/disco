@@ -113,53 +113,24 @@ func (g Game) GameTime() string {
 	return g.StartTime.Format("3PM")
 }
 
-func (g Game) PublicParticipants() string {
-	if g.Count() == 0 {
-		return "No one's signed up yet"
+func (g Game) PublicPlayers() []string {
+	names := []string{}
+	for _, player := range g.Players {
+		names = append(names, player.PublicName())
 	}
-
-	out := &strings.Builder{}
-	for i, participant := range g.Players {
-		out.WriteString(participant.Name())
-		if i < len(g.Players)-2 {
-			out.WriteString(", ")
-		} else if i == len(g.Players)-2 {
-			out.WriteString(" and ")
-		}
-	}
-	return out.String()
+	return names
 }
 
-func (g Game) TableCell(pickerURL string) string {
-	anchor := fmt.Sprintf(`<a href="%s" target="_blank" style="text-decoration:none;color:inherit;">`, pickerURL)
-	out := &strings.Builder{}
-	color := "#f5f5f5"
-	if g.Count() >= 5 {
-		color = "#c6f7c6"
-	} else if g.Count() >= 3 {
-		color = "#f0f7c6"
-	} else if g.Count() >= 1 {
-		color = "#eee"
+func (g Game) PublicParticipants() string {
+	names := g.PublicPlayers()
+	switch last := len(names) - 1; last {
+	case -1:
+		return "No one's signed up yet"
+	case 0:
+		return names[0]
+	default:
+		return strings.Join(names[:last], ", ") + " and " + names[last]
 	}
-	out.WriteString(`<td align="center" valign="top">`)
-	fmt.Fprintf(out, `<table border="0" cellpadding="2px" cellspacing="0" width="100%%" style="background-color:%s;border-radius:10px;">`, color)
-	out.WriteString(`<tr>`)
-	fmt.Fprintf(out, `<td style="font-size:1.3em;padding-top:5px;" align="center" valign="top">%s%s</a></td>`, anchor, g.GameTime())
-	out.WriteString(`</tr>`)
-	out.WriteString(`<tr>`)
-	fmt.Fprintf(out, `<td style="font-size:2.0em;font-weight:bold;" align="center" valign="top">%s%d</a></td>`, anchor, g.Count())
-	out.WriteString(`</tr>`)
-	if !g.Forecast.IsZero() {
-		out.WriteString(`<tr>`)
-		fmt.Fprintf(out, `<td align="center" valign="top">%s<span style="font-size:1.5em;">%s</span> <span style="font-size:1.0em;">%dº%s</span></a></td>`, anchor, g.Forecast.ShortForecastEmoji, g.Forecast.Temperature, g.Forecast.TemperatureUnit)
-		out.WriteString(`</tr>`)
-		out.WriteString(`<tr>`)
-		fmt.Fprintf(out, `<td style="font-size:0.8em;padding-bottom:5px;" align="center" valign="top">%s💧%d%% 💨%s</a></td>`, anchor, g.Forecast.ProbabilityOfPrecipitation, g.Forecast.WindSpeed)
-		out.WriteString(`</tr>`)
-	}
-
-	out.WriteString("</table></td>")
-	return out.String()
 }
 
 type Games []Game
@@ -173,19 +144,13 @@ func (g Games) Game(key string) Game {
 	return Game{}
 }
 
-func (g Games) A() Game { return g.Game("A") }
-func (g Games) B() Game { return g.Game("B") }
-func (g Games) C() Game { return g.Game("C") }
-func (g Games) D() Game { return g.Game("D") }
-func (g Games) E() Game { return g.Game("E") }
-func (g Games) F() Game { return g.Game("F") }
-func (g Games) G() Game { return g.Game("G") }
-func (g Games) H() Game { return g.Game("H") }
-func (g Games) I() Game { return g.Game("I") }
-func (g Games) J() Game { return g.Game("J") }
-func (g Games) K() Game { return g.Game("K") }
-func (g Games) L() Game { return g.Game("L") }
-func (g Games) M() Game { return g.Game("M") }
-func (g Games) N() Game { return g.Game("N") }
-func (g Games) O() Game { return g.Game("O") }
-func (g Games) P() Game { return g.Game("P") }
+// MostPlayers breaks a tie with the earliest game.
+func (g Games) MostPlayers() Game {
+	best := Game{}
+	for i, game := range g {
+		if i == 0 || game.Count() > best.Count() {
+			best = game
+		}
+	}
+	return best
+}

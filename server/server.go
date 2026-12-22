@@ -74,6 +74,8 @@ func (s *Server) RegisterRoutes() {
 	s.e.POST("/subscribe", s.Subscribe)
 	s.e.GET("/lunchtime/:guid", s.Lunchtime)
 	s.e.POST("/lunchtime/:guid", s.LunchtimeSubmit)
+	s.e.POST("/lunchtime/:guid/preview", s.LunchtimePreview)
+	s.e.GET("/lunchtime/:guid/gifs", s.LunchtimeGIFs)
 	s.e.GET("/saturday/:guid", s.Saturday)
 	s.e.POST("/saturday/:guid", s.SaturdaySubmit)
 	s.e.POST("/saturday/:guid/preview", s.SaturdayPreview)
@@ -122,40 +124,4 @@ func (s *Server) IncomingLunchtimeEmail(c *echo.Context) error {
 	}
 	s.lunchtimeDisco.HandleIncomingEmail(email)
 	return c.NoContent(http.StatusOK)
-}
-
-func (s *Server) Lunchtime(c *echo.Context) error {
-	data := s.lunchtimeDisco.TemplateData()
-	guid := c.Param("guid")
-	if guid == data.GUID {
-		return c.Render(http.StatusOK, "lunchtime_player", TemplateData{
-			Lunchtime: data,
-		})
-	} else if guid == data.BossGUID {
-		return c.Render(http.StatusOK, "lunchtime_boss", TemplateData{
-			Lunchtime: data,
-		})
-	}
-	return c.String(http.StatusNotFound, "not found - check your inbox for the latest game link")
-}
-
-func (s *Server) LunchtimeSubmit(c *echo.Context) error {
-	data := s.lunchtimeDisco.TemplateData()
-	guid := c.Param("guid")
-	if guid == data.GUID {
-		var participant lunchtimedisco.LunchtimeParticipant
-		if err := c.Bind(&participant); err != nil {
-			return c.String(http.StatusBadRequest, err.Error())
-		}
-		s.lunchtimeDisco.HandleParticipant(participant)
-		return c.NoContent(http.StatusOK)
-	} else if guid == data.BossGUID {
-		var command lunchtimedisco.Command
-		if err := c.Bind(&command); err != nil {
-			return c.String(http.StatusBadRequest, err.Error())
-		}
-		s.lunchtimeDisco.HandleCommand(command)
-		return c.NoContent(http.StatusOK)
-	}
-	return c.String(http.StatusNotFound, "not found - check your inbox for the latest game link")
 }

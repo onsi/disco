@@ -8,8 +8,11 @@
         content="target-densitydpi=device-dpi, width=device-width, user-scalable=no, maximum-scale=1, minimum-scale=1" />
     <title>🅱️ Southeast Denver Ultimate Frisbee</title>
 
-    {{ build "css/lunchtime.css" "style" }}
-    <script>window.DATA = JSON.parse({{ .Lunchtime.JSONForBoss }})</script>
+    {{ build "css/lunchtime_boss.css" "style" }}
+    <script>
+        window.DATA = JSON.parse({{ .Lunchtime.JSONForBoss }})
+        window.HAS_GIF_SEARCH = {{ .HasGIFSearch }}
+    </script>
 </head>
 
 <body>

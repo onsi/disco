@@ -47,6 +47,8 @@ var _ = SynchronizedBeforeSuite(func() {
 
 var _ = BeforeEach(func() {
 	b.Prepare()
+	// The home page's load event waits for these, so a slow network would stall the specs that visit it.
+	b.AbortRequest(MatchRegexp(`^https://[^/]*(cloudflare|google)[^/]*/`))
 }, OncePerOrdered)
 
 func BeFrom(sender mail.EmailAddress) OmegaMatcher {

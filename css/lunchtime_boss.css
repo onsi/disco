@@ -1,0 +1,8 @@
+@import url("./lunchtime.css");
+@import url("./boss_page.css");
+#content {
+    min-width: 0;
+}
+.email-sent {
+    max-width: 760px;
+}

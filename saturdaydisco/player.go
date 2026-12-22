@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/onsi/disco/actor"
 	"github.com/onsi/disco/mail"
 )
 
@@ -71,7 +72,7 @@ func (s *SaturdayDisco) HandlePlayerSignUp(name string, email string, count int)
 	if err != nil {
 		return Player{}, TemplateData{}, err
 	}
-	verdict, err := askActor(s.ctx, s.signUpC, PlayerSignUp{Player: player, Count: count})
+	verdict, err := actor.Ask(s.ctx, s.signUpC, PlayerSignUp{Player: player, Count: count})
 	if err != nil {
 		return Player{}, TemplateData{}, err
 	}

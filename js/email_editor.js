@@ -112,40 +112,37 @@ const insert = (value) => (text, start, end) => ({
     end: start + value.length,
 })
 
-// `preview` and `searchGIFs` throw an Error whose message is shown to the boss; a new `context` redraws the preview; no `searchGIFs` means no search.
-export class EmailEditor {
+// `preview` throws an Error whose message is shown to the boss; a new `context` redraws the preview.
+export class LivePreview {
     oninit() {
         this.shown = null
         this.failure = null
-        this.previewRequest = 0
-        this.pickingEmoji = false
-        this.query = ""
-        this.search = null
+        this.request = 0
     }
 
     oncreate(vnode) {
-        this.refreshPreview(vnode.attrs)
+        this.refresh(vnode.attrs)
     }
 
     onupdate(vnode) {
-        this.refreshPreview(vnode.attrs)
+        this.refresh(vnode.attrs)
     }
 
     onremove() {
-        clearTimeout(this.previewTimer)
-        this.previewRequest++
+        clearTimeout(this.timer)
+        this.request++
     }
 
-    refreshPreview(attrs) {
-        const name = attrs.drafts.selected
-        const draft = attrs.drafts.get(name)
-        const last = this.previewed
+    refresh(attrs) {
+        const name = attrs.name
+        const draft = attrs.draft
+        const last = this.requested
         if (last && last.name == name && last.context === attrs.context && same(last.draft, draft)) return
-        this.previewed = { name: name, context: attrs.context, draft: draft }
-        clearTimeout(this.previewTimer)
-        const request = ++this.previewRequest
-        const typing = last && last.name == name && last.context === attrs.context
-        this.previewTimer = setTimeout(async () => {
+        this.requested = { name: name, context: attrs.context, draft: draft }
+        clearTimeout(this.timer)
+        const request = ++this.request
+        const redrawing = last && last.name == name
+        this.timer = setTimeout(async () => {
             let shown = null
             let error = null
             try {
@@ -153,11 +150,35 @@ export class EmailEditor {
             } catch (e) {
                 error = e.message
             }
-            if (request != this.previewRequest) return
+            if (request != this.request) return
             this.shown = shown || this.shown
             this.failure = error && { name: name, message: error }
             m.redraw()
-        }, typing ? PREVIEW_DELAY : 0)
+        }, redrawing ? PREVIEW_DELAY : 0)
+    }
+
+    view({ attrs }) {
+        const shown = this.shown && this.shown.name == attrs.name ? this.shown : null
+        const failure = this.failure && this.failure.name == attrs.name ? this.failure : null
+        return m(".preview", { id: attrs.id },
+            failure && m(".editor-error", { id: attrs.id + "-error" }, failure.message),
+            shown ?
+                [
+                    shown.note && m(".hint", { "data-test": "preview-note" }, shown.note),
+                    m(".preview-subject", "Subject: " + shown.subject),
+                    emailFrame(shown.html, attrs.title),
+                ] :
+                !failure && m(".editor-hint", "Drawing the preview…"),
+        )
+    }
+}
+
+// `preview` and `searchGIFs` throw an Error whose message is shown to the boss; a new `context` redraws the preview; no `searchGIFs` means no search.
+export class EmailEditor {
+    oninit() {
+        this.pickingEmoji = false
+        this.query = ""
+        this.search = null
     }
 
     edit(change, transform) {
@@ -338,17 +359,6 @@ export class EmailEditor {
         ]
     }
 
-    preview(attrs, email) {
-        const shown = this.shown && this.shown.name == email.name ? this.shown : null
-        const failure = this.failure && this.failure.name == email.name ? this.failure : null
-        return m("#editor-preview.preview",
-            failure && m("#editor-preview-error.editor-error", failure.message),
-            shown ?
-                [m(".preview-subject", "Subject: " + shown.subject), emailFrame(shown.html, `Preview of the ${email.label} email`)] :
-                !failure && m(".editor-hint", "Drawing the preview…"),
-        )
-    }
-
     view({ attrs }) {
         const name = attrs.drafts.selected
         const email = attrs.emails.find(email => email.name == name)
@@ -363,7 +373,14 @@ export class EmailEditor {
                     this.gifs(attrs, draft, change),
                     this.actions(attrs),
                 ),
-                this.preview(attrs, email),
+                m(LivePreview, {
+                    id: "editor-preview",
+                    title: `Preview of the ${email.label} email`,
+                    name: name,
+                    draft: draft,
+                    context: attrs.context,
+                    preview: attrs.preview,
+                }),
             ),
         )
     }

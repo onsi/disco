@@ -18,8 +18,9 @@ machines that invite players, count replies, and call game / no-game with the bo
   interpret player replies into head counts (`interpreter.go`). Templates are `templates/*.tmpl.md` (markdown → HTML). The dashboard specs
   (`saturday_dashboard_test.go`, `saturday_emails_test.go`) drive a browser too (Biloba); the state-machine specs don't.
 - `lunchtimedisco/` — the weekday lunchtime game. Players pick game slots on a web page
-  (`/lunchtime/:guid`); the boss drives it from a separate boss page (`/lunchtime/:bossguid`).
-  Its spec suite drives a browser (Biloba).
+  (`/lunchtime/:guid`); the boss drives it from a separate boss page (`/lunchtime/:bossguid`)
+  through the synchronous `HandleBossCommand`. The list emails are built in Go on `scoreboard/`;
+  `templates/` holds only the boss's emails. Its spec suite drives a browser (Biloba).
 - `server/` — Echo routes, the `/subscribe` form (Cloudflare Turnstile), and the template renderer,
   which bundles `js/*.js` (Mithril, from `node_modules`) with esbuild **at request time** — cached in
   PROD, rebuilt every request in DEV. So `node_modules` must exist wherever the binary runs.
@@ -51,7 +52,7 @@ everywhere. The invariants:
   replaces the single machine in place, so the old process stops before the new one loads state.
 - **Each disco is an actor.** `SaturdayDisco`/`LunchtimeDisco` embed their snapshot and own it from a
   single goroutine (`dance()`); everything else talks to it through channels (`commandC`,
-  `snapshotC`, `templateC`, and Saturday's `dashboardC`). After every alarm and every command the loop marshals the *entire*
+  `snapshotC`, `templateC`, Saturday's `dashboardC` and `signUpC`, and Lunchtime's `bossC`). After every alarm and every command the loop marshals the *entire*
   snapshot and `PutObject`s it. Never read or mutate snapshot fields outside that loop, and never
   add a second code path that writes a disco's key.
 - **Boot is the only read.** On startup each disco fetches its key: not found → fresh `reset()`;

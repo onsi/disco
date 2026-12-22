@@ -16,9 +16,17 @@
 {{- if .Lede}}
 <div style="color:#26302b;{{template "font"}};font-size:18px;line-height:26px;text-align:{{if .Message}}left{{else}}center{{end}};padding-bottom:16px">{{.Lede}}</div>
 {{- end}}
+{{- with .Calendar}}
+{{- with $.SignUp}}{{template "sign_up" .}}{{end}}
+<div style="padding-bottom:12px">{{template "calendar" .}}</div>
+{{- with $.SignUp}}{{template "sign_up" .}}{{end}}
+{{- end}}
 {{- if or .Where .Bring}}{{template "tiles" .}}{{end}}
-{{- with .SignUp}}{{template "sign_up" .}}{{end}}
+{{- if not .Calendar}}{{with .SignUp}}{{template "sign_up" .}}{{end}}{{end}}
 {{- with .Players}}{{template "players" .}}{{end}}
+{{- with .Join}}
+<div style="padding-bottom:16px">{{template "button" .}}</div>
+{{- end}}
 {{- if .Postscript}}
 <div style="color:#5b655f;{{template "font"}};font-size:14px;line-height:21px;text-align:center;padding-bottom:16px">{{.Postscript}}</div>
 {{- end}}
@@ -72,8 +80,31 @@
 {{- end}}
 </tr></table></div>{{end}}
 
+{{define "button"}}<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" bgcolor="#2dad6c" style="background:#2dad6c;border-radius:12px"><a href="{{.URL}}" target="_blank" style="display:block;background:#2dad6c;color:#ffffff;{{template "font"}};font-size:22px;font-weight:800;text-decoration:none;text-align:center;padding:16px 8px;border-radius:12px">{{.Label}}</a></td></tr></table>{{end}}
+
+{{define "calendar"}}
+{{- if .Caption}}<div style="color:#5b655f;{{template "font"}};font-size:15px;line-height:22px;font-weight:700;text-align:center">{{.Caption}}</div>
+{{end -}}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="5" border="0" style="table-layout:fixed">
+{{- range .Days}}
+<tr><td colspan="4" align="left" style="color:#26302b;{{template "font"}};font-size:17px;line-height:24px;font-weight:900;padding:8px 2px 0">{{.Label}}</td></tr>
+<tr>
+{{- range .Slots}}
+{{- $shade := .Shade}}
+<td width="25%" align="center" valign="top" bgcolor="{{$shade.Background}}" style="background:{{$shade.Background}};border-radius:10px;padding:8px 3px"><a href="{{$.URL}}" target="_blank" style="display:block;color:{{$shade.Text}};{{template "font"}};font-size:13px;line-height:17px;font-weight:600;text-decoration:none;word-break:break-word"><div style="font-size:14px;line-height:18px;font-weight:700">{{.Time}}</div><div style="font-size:26px;line-height:30px;font-weight:900">{{.Count}}</div>
+{{- range $.WeatherLines .}}<div style="font-size:12px;font-weight:700">{{.}}</div>{{end}}
+{{- if .Players}}<div style="margin-top:5px">{{range $i, $name := .Players}}{{if $i}}<br>{{end}}{{$name}}{{end}}</div>{{end}}</a></td>
+{{- end}}
+</tr>
+{{- end}}
+</table>{{end}}
+
+{{define "calendar_alone" -}}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:520px"><tr><td align="left" bgcolor="#fdfefd" style="background:#fdfefd">{{template "calendar" .}}</td></tr></table>
+{{end}}
+
 {{define "sign_up"}}
-<div style="padding-bottom:16px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" bgcolor="#2dad6c" style="background:#2dad6c;border-radius:12px"><a href="{{.Primary.URL}}" target="_blank" style="display:block;background:#2dad6c;color:#ffffff;{{template "font"}};font-size:22px;font-weight:800;text-decoration:none;text-align:center;padding:16px 8px;border-radius:12px">{{.Primary.Label}}</a></td></tr></table>
+<div style="padding-bottom:16px">{{template "button" .Primary}}
 {{- if .More}}
 <div style="height:8px;line-height:8px;font-size:0">&nbsp;</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>

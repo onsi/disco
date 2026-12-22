@@ -13,10 +13,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/onsi/disco/actor"
 	"github.com/onsi/disco/clock"
 	"github.com/onsi/disco/config"
 	"github.com/onsi/disco/mail"
 	"github.com/onsi/disco/s3db"
+	"github.com/onsi/disco/scoreboard"
 	"github.com/onsi/disco/weather"
 	"github.com/onsi/say"
 )
@@ -143,8 +145,8 @@ type SaturdayDisco struct {
 	forecaster  weather.ForecasterInt
 	db          s3db.S3DBInt
 	commandC    chan Command
-	dashboardC  chan actorRequest[DashboardCommand, error]
-	signUpC     chan actorRequest[PlayerSignUp, signUpVerdict]
+	dashboardC  chan actor.Request[DashboardCommand, error]
+	signUpC     chan actor.Request[PlayerSignUp, signUpVerdict]
 	snapshotC   chan chan<- SaturdayDiscoSnapshot
 	templateC   chan chan<- TemplateData
 	config      config.Config
@@ -210,8 +212,8 @@ func NewSaturdayDisco(config config.Config, w io.Writer, alarmClock clock.AlarmC
 		forecaster:  forecaster,
 		db:          db,
 		commandC:    make(chan Command),
-		dashboardC:  make(chan actorRequest[DashboardCommand, error]),
-		signUpC:     make(chan actorRequest[PlayerSignUp, signUpVerdict]),
+		dashboardC:  make(chan actor.Request[DashboardCommand, error]),
+		signUpC:     make(chan actor.Request[PlayerSignUp, signUpVerdict]),
 		snapshotC:   make(chan chan<- SaturdayDiscoSnapshot),
 		templateC:   make(chan chan<- TemplateData),
 		w:           w,
@@ -360,7 +362,7 @@ func renderBody(name string, data TemplateData) string {
 	return b.String()
 }
 
-func (s *SaturdayDisco) emailForBoss(name string, data TemplateData, previews ...listEmail) mail.Email {
+func (s *SaturdayDisco) emailForBoss(name string, data TemplateData, previews ...scoreboard.ListEmail) mail.Email {
 	email := mail.E().
 		WithFrom(s.config.SaturdayDiscoEmail).
 		WithTo(s.config.BossEmail).
@@ -368,18 +370,18 @@ func (s *SaturdayDisco) emailForBoss(name string, data TemplateData, previews ..
 		WithBody(mail.Markdown(renderBody(name, data)))
 	for _, preview := range previews {
 		email = email.
-			AndBody(mail.Markdown("---\n\n**" + preview.name + " - Subject: " + preview.subject + "**")).
-			AndBody(preview.design.Body())
+			AndBody(mail.Markdown("---\n\n**" + strings.Title(preview.Label) + " Email - Subject: " + preview.Subject + "**")).
+			AndBody(preview.Design.Body())
 	}
 	return email
 }
 
-func (s *SaturdayDisco) emailForList(email listEmail) mail.Email {
+func (s *SaturdayDisco) emailForList(email scoreboard.ListEmail) mail.Email {
 	return mail.E().
 		WithFrom(s.config.SaturdayDiscoEmail).
 		WithTo(s.config.SaturdayDiscoList).
-		WithSubject(email.subject).
-		WithBody(email.design.Body())
+		WithSubject(email.Subject).
+		WithBody(email.Design.Body())
 }
 
 func (s *SaturdayDisco) dance() {
@@ -399,20 +401,20 @@ func (s *SaturdayDisco) dance() {
 			s.backup()
 		case request := <-s.dashboardC:
 			s.log("{{yellow}}received a dashboard command{{/}}")
-			err := s.handleDashboardCommand(request.command)
+			err := s.handleDashboardCommand(request.Command)
 			s.backup()
-			request.reply <- err
+			request.Reply <- err
 		case request := <-s.signUpC:
 			s.log("{{yellow}}received a sign-up{{/}}")
-			changed, err := s.handlePlayerSignUp(request.command)
+			changed, err := s.handlePlayerSignUp(request.Command)
 			if err == nil {
 				s.backup()
 			}
 			data := s.emailData()
-			request.reply <- signUpVerdict{data: data, err: err}
+			request.Reply <- signUpVerdict{data: data, err: err}
 			if changed {
 				// Sent off the actor so that no page load or sign-up ever queues behind the mail API.
-				go s.sendEmailWithNoTransition(s.emailForBoss("player_signup", data.WithAttachment(request.command)))
+				go s.sendEmailWithNoTransition(s.emailForBoss("player_signup", data.WithAttachment(request.Command)))
 			}
 		case c := <-s.templateC:
 			c <- s.emailData()

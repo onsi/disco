@@ -2359,7 +2359,7 @@ func linksIn(email mail.Email) map[string]string {
 	return links
 }
 
-func expectEmbedded(email mail.Email, previews ...Preview) {
+func expectEmbedded(email mail.Email, previews ...scoreboard.Preview) {
 	GinkgoHelper()
 	Ω(email).Should(HaveHTML(HavePrefix("<p>Hey boss,</p>")))
 	for _, preview := range previews {

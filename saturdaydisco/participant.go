@@ -80,25 +80,10 @@ func (p Participants) Public() []scoreboard.Player {
 	players := []scoreboard.Player{}
 	for _, participant := range p {
 		if participant.Count > 0 {
-			players = append(players, scoreboard.Player{Name: publicName(participant.Address), Count: participant.Count})
+			players = append(players, scoreboard.Player{Name: participant.Address.PublicName(), Count: participant.Count})
 		}
 	}
 	return players
-}
-
-// A display name is sometimes the address itself, which other players mustn't see.
-func publicName(address mail.EmailAddress) string {
-	if name := withoutAddress(address.Name()); name != "" {
-		return name
-	}
-	return withoutAddress(address.Address())
-}
-
-func withoutAddress(name string) string {
-	const wrapping = `"'“”‘’<>()[] `
-	name, _, _ = strings.Cut(strings.Trim(name, wrapping), "@")
-	name, _, _ = strings.Cut(name, "<")
-	return strings.Trim(name, wrapping)
 }
 
 func (p Participants) dup() Participants {

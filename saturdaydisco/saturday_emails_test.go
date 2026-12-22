@@ -115,7 +115,7 @@ var _ = Describe("Editing the week's emails on the Saturday dashboard", func() {
 		Eventually(previewRequests).Should(HaveLen(2))
 		Eventually(func(g Gomega) {
 			clock.RunFor(50 * time.Millisecond)
-			g.Expect(b.Immediate().GetAttribute(previewFrame, "srcdoc")).To(ContainSubstring(">Burn<"))
+			g.Expect(previewFrame).To(b.HaveAttribute("srcdoc", ContainSubstring(">Burn<")))
 		}).Should(Succeed())
 	})
 

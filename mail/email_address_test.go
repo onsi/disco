@@ -28,6 +28,17 @@ var _ = Describe("EmailAddress", func() {
 		Entry(nil, " wat@example.com <wat@who.com>", "Wat@Example.Com", "wat@who.com", "wat@example.com <wat@who.com>", true),
 	)
 
+	DescribeTable("the name other players may see, which is never a whole address", func(input, name string) {
+		Ω(mail.EmailAddress(input).PublicName()).Should(Equal(name))
+	},
+		Entry(nil, "Onsi Fakhouri <onsijoe@gmail.com>", "Onsi"),
+		Entry(nil, "onsijoe@gmail.com", "onsijoe"),
+		Entry(nil, "<onsijoe@gmail.com>", "onsijoe"),
+		Entry(nil, "wat@example.com <wat@example.com>", "Wat"),
+		Entry(nil, `"wat@example.com" <wat@example.com>`, "Wat"),
+		Entry(nil, `"Onsi Fakhouri" <onsijoe@gmail.com>`, "Onsi"),
+	)
+
 	Describe("Comparing e-mail addresses", func() {
 		It("considers e-mail addresses equal if the address portion is the same", func() {
 			Ω(mail.EmailAddress("onsijoe@gmail.com").Equals("onsijoe@gmail.com")).To(BeTrue())

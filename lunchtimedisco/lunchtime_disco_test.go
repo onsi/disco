@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/labstack/echo/v5"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -16,7 +15,6 @@ import (
 	"github.com/onsi/disco/lunchtimedisco"
 	"github.com/onsi/disco/mail"
 	"github.com/onsi/disco/s3db"
-	"github.com/onsi/disco/server"
 	"github.com/onsi/disco/weather"
 
 	. "github.com/onsi/disco/lunchtimedisco"
@@ -30,17 +28,33 @@ var _ = Describe("LunchtimeDisco", func() {
 	var db *s3db.FakeS3DB
 	var conf config.Config
 
-	var now time.Time
 	var weekOf string
 	var playerEmail mail.EmailAddress
 	var playerName string
 	var le func() mail.Email
 	var indexURL, playerURL, persistentPlayerURL, bossURL string
-	var forecast weather.Forecast
 
 	confirmSend := func(label string) {
 		GinkgoHelper()
 		b.Click(b.XPath("button").WithClass("confirm-message").WithText("Send " + label))
+	}
+
+	writeMessage := func(email EmailName, message string) {
+		GinkgoHelper()
+		tab := `.editor-tab[data-email="` + string(email) + `"]`
+		b.Click(tab)
+		Eventually(tab).Should(b.HaveAttribute("aria-pressed", "true"))
+		b.SetValue("#editor-message", message)
+	}
+
+	haveListDetails := func() OmegaMatcher {
+		return And(
+			HaveHTML(ContainSubstring("We also play on Saturday mornings.")),
+			HaveHTML(ContainSubstring(`<a href="https://www.sedenverultimate.net" target="_blank"`)),
+		)
+	}
+	haveButton := func(label string) OmegaMatcher {
+		return HaveHTML(MatchRegexp(`<a href="https://www.sedenverultimate.net/lunchtime/%s" target="_blank" [^>]*>%s</a>`, disco.GetSnapshot().GUID, label))
 	}
 
 	clickParticipant := func(name string) {
@@ -83,42 +97,13 @@ var _ = Describe("LunchtimeDisco", func() {
 	}
 
 	BeforeEach(func() {
-		outbox = mail.NewFakeOutbox()
+		web := serveLunchtimeDisco()
+		conf, outbox, clock, forecaster, db, disco = web.conf, web.outbox, web.clock, web.forecaster, web.db, web.disco
 		le = outbox.LastEmail
-		clock = clockpkg.NewFakeAlarmClock()
-		forecaster = weather.NewFakeForecaster()
-		forecast = weather.Forecast{
-			StartTime:                  time.Now(), // so we're non-zero
-			Temperature:                72,
-			TemperatureUnit:            "F",
-			WindSpeed:                  "8 mph",
-			ProbabilityOfPrecipitation: 10,
-			ShortForecast:              "Partly Cloud",
-			ShortForecastEmoji:         "🌤️",
-		}
-		forecaster.SetForecast(forecast)
-		db = s3db.NewFakeS3DB()
-		conf.BossEmail = mail.EmailAddress("Boss <boss@example.com>")
-		conf.LunchtimeDiscoEmail = mail.EmailAddress("Disco <lunchtime-disco@sedenverultimate.net>")
-		conf.LunchtimeDiscoList = mail.EmailAddress("southeast-denver-lunchtime-ultimate@googlegroups.com")
 		playerEmail = mail.EmailAddress("John Player <player@example.com>")
 		playerName = "John Player"
-
-		now = time.Date(2023, time.September, 24, 0, 0, 0, 0, clockpkg.Timezone) // a Sunday
-		clock.SetTime(now)
 		weekOf = "9/25"
-
-		var err error
-		disco, err = NewLunchtimeDisco(conf, GinkgoWriter, clock, outbox, forecaster, db)
-		Ω(err).ShouldNot(HaveOccurred())
-		DeferCleanup(disco.Stop)
 		Ω(disco.GetSnapshot()).Should(HaveState(StatePending))
-		outbox.Clear() //clear out the welcome email
-
-		e := echo.New()
-		server.NewServer(e, GinkgoWriter, "../", conf, outbox, db, nil, nil, disco).Configure()
-		app.Store(e)
-		DeferCleanup(func() { app.Store(nil) })
 
 		indexURL = appURL
 		persistentPlayerURL = fmt.Sprintf("%s/lunchtime/%s", indexURL, disco.GUID)
@@ -289,7 +274,7 @@ var _ = Describe("LunchtimeDisco", func() {
 			Ω(le()).Should(BeSentTo(conf.LunchtimeDiscoList, conf.BossEmail))
 
 			Ω(le().InReplyTo).Should(Equal(threadId))
-			Ω(le()).Should(HaveText(ContainSubstring("GAME ON for Wednesday 9/27 at 10:00am")))
+			Ω(le()).Should(HaveText(ContainSubstring("GAME ON!\nWednesday 9/27 at 10:00am")))
 		})
 	})
 
@@ -320,7 +305,7 @@ var _ = Describe("LunchtimeDisco", func() {
 		It("returns 404 if someone without the magic guid tries to access", func() {
 			Ω(http.Get(indexURL + "/lunchtime")).Should(HaveHTTPStatus(http.StatusNotFound))
 			Ω(http.Get(indexURL + "/lunchtime/HACK-GUID")).Should(HaveHTTPStatus(http.StatusNotFound))
-			badger, err := json.Marshal(lunchtimedisco.Command{
+			badger, err := json.Marshal(lunchtimedisco.BossCommand{
 				CommandType: lunchtimedisco.CommandAdminBadger,
 			})
 			buf := bytes.NewBuffer(badger)
@@ -628,7 +613,8 @@ var _ = Describe("LunchtimeDisco", func() {
 			Ω(le()).Should(BeFrom(conf.BossEmail))
 			Ω(le()).Should(BeSentTo(conf.LunchtimeDiscoList, conf.BossEmail))
 
-			Ω(le()).Should(HaveHTML(ContainSubstring(`<a href="https://www.sedenverultimate.net/lunchtime/%s" target="_blank">Here are the options for this week</a>`, s.GUID)))
+			Ω(le()).Should(haveButton("🙋 Pick my times"))
+			Ω(le()).Should(haveListDetails())
 
 			Ω(s).Should(HaveState(StateInviteSent))
 		})
@@ -636,7 +622,7 @@ var _ = Describe("LunchtimeDisco", func() {
 		It("can include an optional message", func() {
 			b.Navigate(bossURL)
 			b.Click("#invite")
-			b.SetValue("#additional-content", "Lets do it **again**.")
+			writeMessage(EmailInvitation, "Lets do it **again**.")
 			confirmSend("Invite")
 			Eventually(le).Should(HaveSubject("Lunchtime Bible Park Frisbee - Week of " + weekOf))
 			s := disco.GetSnapshot()
@@ -644,7 +630,8 @@ var _ = Describe("LunchtimeDisco", func() {
 			Ω(le()).Should(BeSentTo(conf.LunchtimeDiscoList, conf.BossEmail))
 
 			Ω(le()).Should(HaveHTML(ContainSubstring(`Lets do it <strong>again</strong>.`)))
-			Ω(le()).Should(HaveHTML(ContainSubstring(`<a href="https://www.sedenverultimate.net/lunchtime/%s" target="_blank">Here are the options for this week</a>`, s.GUID)))
+			Ω(le()).Should(haveButton("🙋 Pick my times"))
+			Ω(le()).Should(haveListDetails())
 
 			Ω(s).Should(HaveState(StateInviteSent))
 		})
@@ -666,7 +653,9 @@ var _ = Describe("LunchtimeDisco", func() {
 			Ω(le()).Should(BeFrom(conf.BossEmail))
 			Ω(le()).Should(BeSentTo(conf.LunchtimeDiscoList, conf.BossEmail))
 
-			Ω(le()).Should(HaveHTML(ContainSubstring(`No lunchtime game this week.`)))
+			Ω(le()).Should(HaveText(ContainSubstring("No lunch game\nWeek of " + weekOf)))
+			Ω(le()).Should(HaveText(ContainSubstring("We’ll try again next week!")))
+			Ω(le()).Should(haveListDetails())
 
 			Ω(s).Should(HaveState(StateNoInviteSent))
 		})
@@ -674,7 +663,7 @@ var _ = Describe("LunchtimeDisco", func() {
 		It("can include an optional message", func() {
 			b.Navigate(bossURL)
 			b.Click("#no-invite")
-			b.SetValue("#additional-content", "Merry **Christmas**!")
+			writeMessage(EmailNoInvitation, "Merry **Christmas**!")
 			confirmSend("No Invite")
 			Eventually(le).Should(HaveSubject("No Lunchtime Bible Park Frisbee This Week"))
 			s := disco.GetSnapshot()
@@ -682,7 +671,9 @@ var _ = Describe("LunchtimeDisco", func() {
 			Ω(le()).Should(BeSentTo(conf.LunchtimeDiscoList, conf.BossEmail))
 
 			Ω(le()).Should(HaveHTML(ContainSubstring(`Merry <strong>Christmas</strong>!`)))
-			Ω(le()).Should(HaveHTML(ContainSubstring(`No lunchtime game this week.`)))
+			Ω(le()).Should(HaveText(ContainSubstring("No lunch game\nWeek of " + weekOf)))
+			Ω(le()).Should(HaveText(ContainSubstring("We’ll try again next week!")))
+			Ω(le()).Should(haveListDetails())
 
 			Ω(s).Should(HaveState(StateNoInviteSent))
 		})
@@ -720,7 +711,7 @@ var _ = Describe("LunchtimeDisco", func() {
 		It("can include an optional message", func() {
 			b.Navigate(bossURL)
 			b.Click("#badger")
-			b.SetValue("#additional-content", "Need **3** more.")
+			writeMessage(EmailBadger, "Need **3** more.")
 			confirmSend("Badger")
 			Eventually(le).Should(HaveSubject("Need more players for Lunchtime game - week of " + weekOf))
 			s := disco.GetSnapshot()
@@ -778,7 +769,7 @@ var _ = Describe("LunchtimeDisco", func() {
 			BeforeEach(func() {
 				b.Click("#game-option-B")
 				Eventually("#game-option-B").Should(b.HaveClass("selected"))
-				b.SetValue("#additional-content", "Yum **YUM**")
+				writeMessage(EmailGameOn, "Yum **YUM**")
 				confirmSend("Game On")
 				Eventually(disco.GetSnapshot).Should(HaveState(StateGameOnSent))
 			})
@@ -789,8 +780,10 @@ var _ = Describe("LunchtimeDisco", func() {
 				Ω(le()).Should(BeSentTo(conf.LunchtimeDiscoList, conf.BossEmail))
 
 				Ω(le()).Should(HaveHTML(ContainSubstring(`Yum <strong>YUM</strong>`)))
-				Ω(le()).Should(HaveHTML(ContainSubstring(`<strong>GAME ON</strong> for <strong>Tuesday 9/26 at 11:00am</strong>`)))
-				Ω(le()).Should(HaveHTML(ContainSubstring(`<strong>Who</strong>: John, Bob and Sally`)))
+				Ω(le()).Should(HaveText(ContainSubstring("GAME ON!\nTuesday 9/26 at 11:00am")))
+				Ω(le()).Should(HaveHTML(ContainSubstring(">11:00am<")))
+				Ω(le()).Should(HaveHTML(ContainSubstring("John, Bob and Sally")))
+				Ω(le()).Should(haveButton("🙋 Join us"))
 			})
 
 			It("sends a reminder e-mail on the morning-of", func() {
@@ -800,7 +793,9 @@ var _ = Describe("LunchtimeDisco", func() {
 				Ω(le()).Should(BeFrom(conf.BossEmail))
 				Ω(le()).Should(BeSentTo(conf.LunchtimeDiscoList, conf.BossEmail))
 
-				Ω(le()).Should(HaveHTML(ContainSubstring(`Quick reminder: we`)))
+				Ω(le()).Should(HaveText(ContainSubstring("Game on TODAY!\nTuesday 9/26 at 11:00am")))
+				Ω(le()).Should(HaveHTML(ContainSubstring(">11:00am<")))
+				Ω(le()).Should(haveButton("🙋 Join us"))
 			})
 
 			It("updates the homepage", func() {
@@ -825,8 +820,10 @@ var _ = Describe("LunchtimeDisco", func() {
 				Eventually(le).Should(HaveSubject("GAME ON! Tuesday 9/26 at 11:15AM"))
 				Ω(le()).Should(BeFrom(conf.BossEmail))
 				Ω(le()).Should(BeSentTo(conf.LunchtimeDiscoList, conf.BossEmail))
-				Ω(le()).Should(HaveHTML(ContainSubstring(`<strong>GAME ON</strong> for <strong>Tuesday 9/26 at 11:15AM</strong>`)))
-				Ω(le()).Should(HaveHTML(ContainSubstring(`<strong>Who</strong>: John, Bob and Sally`)))
+				Ω(le()).Should(HaveText(ContainSubstring("GAME ON!\nTuesday 9/26 at 11:15AM")))
+				Ω(le()).Should(HaveHTML(ContainSubstring(">11:15AM<")))
+				Ω(le()).Should(HaveHTML(ContainSubstring("John, Bob and Sally")))
+				Ω(le()).Should(haveButton("🙋 Join us"))
 			})
 
 			It("sends a reminder e-mail on the morning-of", func() {
@@ -836,7 +833,9 @@ var _ = Describe("LunchtimeDisco", func() {
 				Ω(le()).Should(BeFrom(conf.BossEmail))
 				Ω(le()).Should(BeSentTo(conf.LunchtimeDiscoList, conf.BossEmail))
 
-				Ω(le()).Should(HaveHTML(ContainSubstring(`Quick reminder: we`)))
+				Ω(le()).Should(HaveText(ContainSubstring("Game on TODAY!\nTuesday 9/26 at 11:15AM")))
+				Ω(le()).Should(HaveHTML(ContainSubstring(">11:15AM<")))
+				Ω(le()).Should(haveButton("🙋 Join us"))
 			})
 
 			It("updates the homepage", func() {
@@ -863,7 +862,9 @@ var _ = Describe("LunchtimeDisco", func() {
 			Ω(le()).Should(BeFrom(conf.BossEmail))
 			Ω(le()).Should(BeSentTo(conf.LunchtimeDiscoList, conf.BossEmail))
 
-			Ω(le()).Should(HaveHTML(ContainSubstring(`<strong>No lunchtime game this week</strong>.`)))
+			Ω(le()).Should(HaveText(ContainSubstring("No lunch game\nWeek of " + weekOf)))
+			Ω(le()).Should(HaveText(ContainSubstring("We’ll try again next week!")))
+			Ω(le()).Should(haveListDetails())
 
 			Ω(s).Should(HaveState(StateNoGameSent))
 		})
@@ -871,14 +872,16 @@ var _ = Describe("LunchtimeDisco", func() {
 		It("can include an optional message", func() {
 			b.Navigate(bossURL)
 			b.Click("#no-game")
-			b.SetValue("#additional-content", "Calling _it_.")
+			writeMessage(EmailNoGame, "Calling _it_.")
 			confirmSend("No Game")
 			Eventually(le).Should(HaveSubject("No Lunchtime Game This Week"))
 			s := disco.GetSnapshot()
 			Ω(le()).Should(BeFrom(conf.BossEmail))
 			Ω(le()).Should(BeSentTo(conf.LunchtimeDiscoList, conf.BossEmail))
 
-			Ω(le()).Should(HaveHTML(ContainSubstring(`<strong>No lunchtime game this week</strong>.`)))
+			Ω(le()).Should(HaveText(ContainSubstring("No lunch game\nWeek of " + weekOf)))
+			Ω(le()).Should(HaveText(ContainSubstring("We’ll try again next week!")))
+			Ω(le()).Should(haveListDetails())
 			Ω(le()).Should(HaveHTML(ContainSubstring(`Calling <em>it</em>.`)))
 
 			Ω(s).Should(HaveState(StateNoGameSent))

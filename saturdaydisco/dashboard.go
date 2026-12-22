@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/onsi/disco/actor"
 	"github.com/onsi/disco/clock"
 	"github.com/onsi/disco/mail"
 	"github.com/onsi/disco/scoreboard"
@@ -42,7 +43,7 @@ type DashboardCommand struct {
 
 // HandleDashboardCommand runs the command on the actor and returns its verdict: a refused command changes nothing.
 func (s *SaturdayDisco) HandleDashboardCommand(command DashboardCommand) error {
-	verdict, err := askActor(s.ctx, s.dashboardC, command)
+	verdict, err := actor.Ask(s.ctx, s.dashboardC, command)
 	if err != nil {
 		return err
 	}
@@ -134,23 +135,12 @@ func (s *SaturdayDisco) handleDashboardCommand(command DashboardCommand) error {
 }
 
 func (s *SaturdayDisco) saveDraft(name EmailName, draft scoreboard.Draft) error {
-	if _, err := editableEmailNamed(name); err != nil {
-		return err
-	}
-	draft, err := draft.Tidy()
+	drafts, err := TemplateData{}.standardEmails().SaveDraft(s.Drafts, name, draft)
 	if err != nil {
 		return err
 	}
-	if draft.IsEmpty() {
-		s.logi(1, "{{green}}boss wants the standard %s email{{/}}", name)
-		delete(s.Drafts, name)
-		return nil
-	}
-	s.logi(1, "{{green}}boss has customized the %s email{{/}}", name)
-	if s.Drafts == nil {
-		s.Drafts = Drafts{}
-	}
-	s.Drafts[name] = draft
+	s.logi(1, "{{green}}boss has edited the %s email{{/}}", name)
+	s.Drafts = drafts
 	return nil
 }
 
@@ -292,49 +282,20 @@ func (e TemplateData) Allowed() Allowed {
 	}
 }
 
-type Preview struct {
-	Subject string `json:"subject"`
-	HTML    string `json:"html"`
+func (e TemplateData) PreviewDraft(name EmailName, draft scoreboard.Draft) (scoreboard.Preview, error) {
+	return e.standardEmails().PreviewDraft(name, draft)
 }
 
-func (e TemplateData) PreviewDraft(name EmailName, draft scoreboard.Draft) (Preview, error) {
-	email, err := editableEmailNamed(name)
-	if err != nil {
-		return Preview{}, err
-	}
-	draft, err = draft.Tidy()
-	if err != nil {
-		return Preview{}, err
-	}
-	e.Drafts = Drafts{name: draft}
-	return email.render(e).preview(), nil
-}
-
-func (e TemplateData) standardEmails() []map[string]any {
-	e.Drafts = nil
-	out := []map[string]any{}
-	for _, email := range editableEmails {
-		design := email.render(e).design
-		out = append(out, map[string]any{
-			"name":     email.name,
-			"label":    email.label,
-			"emoji":    design.Emoji,
-			"headline": design.Headline,
-		})
-	}
-	return out
-}
-
-func (e TemplateData) Previews() map[EmailName]Preview {
-	previews := map[EmailName]Preview{
-		EmailGameOn: e.gameOnEmail().preview(),
-		EmailNoGame: e.noGameEmail().preview(),
+func (e TemplateData) Previews() map[EmailName]scoreboard.Preview {
+	previews := map[EmailName]scoreboard.Preview{
+		EmailGameOn: e.gameOnEmail().Preview(),
+		EmailNoGame: e.noGameEmail().Preview(),
 	}
 	if e.Allowed().RunPoll {
-		previews[EmailInvitation] = e.invitationEmail().preview()
+		previews[EmailInvitation] = e.invitationEmail().Preview()
 	}
 	if e.Allowed().Badger {
-		previews[EmailBadger] = e.badgerEmail().preview()
+		previews[EmailBadger] = e.badgerEmail().Preview()
 	}
 	return previews
 }
@@ -387,7 +348,7 @@ func (e TemplateData) JSONForBoss() string {
 		"hasQuorum":      e.HasQuorum,
 		"quorum":         e.Quorum(),
 		"previews":       e.Previews(),
-		"emails":         e.standardEmails(),
+		"emails":         e.standardEmails().Standards(),
 		"drafts":         e.Drafts,
 	})
 	return string(out)

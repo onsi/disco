@@ -1,51 +1,101 @@
 import m from "mithril"
 import { LunchtimeCell, ClassForCount } from "./lunchtime_cell.js"
 import { EmailAddress } from "./email.js"
+import { BossPage } from "./boss_page.js"
+import { LivePreview } from "./email_editor.js"
 
 const allGames = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P"]
-let data = window.DATA
-data.historicalParticipants = data.historicalParticipants ? data.historicalParticipants.map(e => EmailAddress.fromEmail(e)) : []
-data.participants.forEach(p => {
-    p.address = EmailAddress.fromEmail(p.address)
-    let i = data.historicalParticipants.findIndex(e => e.equals(p.address))
-    if (i == -1) {
-        data.historicalParticipants.push(p.address)
-    } else {
-        data.historicalParticipants[i] = p.address
-    }
-})
 
-class LunchtimeBoss {
+const messages = {
+    "Invite": { commandType: "admin_invite", email: "invitation" },
+    "No Invite": { commandType: "admin_no_invite", email: "no_invitation" },
+    "Badger": { commandType: "admin_badger", email: "badger" },
+    "Game On": { commandType: "admin_game_on", email: "game_on" },
+    "No Game": { commandType: "admin_no_game", email: "no_game" },
+}
+
+function withAddresses(data) {
+    data.historicalParticipants = data.historicalParticipants ? data.historicalParticipants.map(e => EmailAddress.fromEmail(e)) : []
+    data.participants.forEach(p => {
+        p.address = EmailAddress.fromEmail(p.address)
+        let i = data.historicalParticipants.findIndex(e => e.equals(p.address))
+        if (i == -1) {
+            data.historicalParticipants.push(p.address)
+        } else {
+            data.historicalParticipants[i] = p.address
+        }
+    })
+    return data
+}
+
+class LunchtimeBoss extends BossPage {
+    constructor() {
+        super("/lunchtime/" + window.DATA.bossGuid, withAddresses(window.DATA))
+        this.version = 0
+        this.succeeded = null
+        this.selectedMessage = null
+        this.resetGameChoice()
+    }
+
+    receive(data) {
+        super.receive(withAddresses(data))
+        this.version++
+    }
+
+    async act(command, onSuccess) {
+        this.succeeded = null
+        const editing = command.commandType == "set_games" ? null : this.currentParticipant
+        return super.act(command, () => {
+            if (editing) this.keepEditing(editing)
+            onSuccess && onSuccess()
+        })
+    }
+
+    // Fresh data would otherwise drop the games the boss has picked for a player but not submitted.
+    keepEditing(participant) {
+        const i = this.data.participants.findIndex(p => p.address.equals(participant.address))
+        if (i == -1) {
+            this.data.participants.push(participant)
+        } else {
+            this.data.participants[i] = participant
+        }
+    }
+
+    resetGameChoice() {
+        this.gameOnGameKey = this.data.gameOnGameKey
+        this.gameOnAdjustedTime = this.data.gameOnAdjustedTime
+    }
+
+    get gameChoice() {
+        return { gameOnGameKey: this.gameOnGameKey, gameOnAdjustedTime: this.gameOnAdjustedTime }
+    }
+
+    get previewContext() {
+        return JSON.stringify([this.version, this.gameChoice])
+    }
+
     get showInvite() {
-        return data.state == "pending" || data.state == "no_invite_sent"
+        return this.data.state == "pending" || this.data.state == "no_invite_sent"
     }
 
     get showNoInvite() {
-        return data.state == "pending"
+        return this.data.state == "pending"
     }
 
     get showBadger() {
-        return data.state == "invite_sent"
+        return this.data.state == "invite_sent"
     }
 
     get showGameOn() {
-        return data.state == "invite_sent" || data.state == "no_game_sent" || data.state == "no_invite_sent"
+        return this.data.state == "invite_sent" || this.data.state == "no_game_sent" || this.data.state == "no_invite_sent"
     }
 
     get showNoGame() {
-        return data.state == "invite_sent" || data.state == "game_on_sent" || data.state == "no_invite_sent" || data.state == "reminder_sent"
-    }
-
-
-    oninit() {
-        this.additionalContent = ""
-        this.gameOnAdjustedTime = data.gameOnAdjustedTime
-        this.gameOnGameKey = data.gameOnGameKey
-        this.selectedMessage = null
+        return this.data.state == "invite_sent" || this.data.state == "game_on_sent" || this.data.state == "no_invite_sent" || this.data.state == "reminder_sent"
     }
 
     playersForGame(key) {
-        return data.participants.filter(p => p.gameKeys.includes(key)).map(p => p.address.fullName)
+        return this.data.participants.filter(p => p.gameKeys.includes(key)).map(p => p.address.fullName)
     }
 
     countForGame(key) {
@@ -54,17 +104,17 @@ class LunchtimeBoss {
 
     get currentParticipant() {
         if (!this.currentParticipantEmailIsValid) return null
-        let p = data.participants.find(p => p.address.equals(this.currentParticipantEmail))
+        let p = this.data.participants.find(p => p.address.equals(this.currentParticipantEmail))
         if (!p) {
             p = { gameKeys: [] }
-            data.participants.push(p)
+            this.data.participants.push(p)
         }
         p.address = this.currentParticipantEmail
         return p
     }
 
     game(key) {
-        return data.games.find(g => g.key == key)
+        return this.data.games.find(g => g.key == key)
     }
 
     selectedByCurrentParticipant(key) {
@@ -92,6 +142,7 @@ class LunchtimeBoss {
     }
 
     get enableMessageSendButton() {
+        if (this.busy) return false
         if (this.selectedMessage == "Game On") return !!this.gameOnGameKey
         return this.showMessageSendForm
     }
@@ -101,7 +152,7 @@ class LunchtimeBoss {
     }
 
     get historicalParticipants() {
-        return data.historicalParticipants
+        return this.data.historicalParticipants
     }
 
     get currentParticipantEmailIsValid() {
@@ -116,58 +167,31 @@ class LunchtimeBoss {
     }
 
     sendMessage() {
-        this.successSendMessage = ""
-        this.failureSendMessage = ""
-        let body = {
-            additionalContent: this.additionalContent
-        }
-        if (this.selectedMessage == "Invite") {
-            body.commandType = "admin_invite"
-        } else if (this.selectedMessage == "No Invite") {
-            body.commandType = "admin_no_invite"
-        } else if (this.selectedMessage == "Badger") {
-            body.commandType = "admin_badger"
-        } else if (this.selectedMessage == "Game On") {
-            body.commandType = "admin_game_on"
-            body.gameOnGameKey = this.gameOnGameKey
-            body.gameOnAdjustedTime = this.gameOnAdjustedTime
-        } else if (this.selectedMessage == "No Game") {
-            body.commandType = "admin_no_game"
-        }
-
-        m.request({
-            method: "POST",
-            url: "/lunchtime/" + data.bossGuid,
-            body: body,
-        }).then((res) => {
-            this.successSendMessage = "Got it, thanks! Reloading..."
-            setTimeout(() => {
-                location.reload()
-            }, 1000);
-        }).catch((err) => {
-            this.failureSendMessage = "Whoops, something went wrong. Please try again later."
+        const { commandType, email } = messages[this.selectedMessage]
+        this.send(email, { commandType: commandType, ...this.gameChoice }, () => {
+            this.selectedMessage = null
+            this.succeeded = "send"
+            this.resetGameChoice()
         })
     }
 
     submitGames() {
-        this.successSetGamesMessage = ""
-        this.failureSetGamesMessage = ""
-        m.request({
-            method: "POST",
-            url: "/lunchtime/" + data.bossGuid,
-            body: {
-                commandType: "set_games",
-                participant: this.currentParticipant,
-            },
-        }).then((res) => {
-            this.successSetGamesMessage = "Got it, thanks! Reloading..."
-            setTimeout(() => {
-                location.reload()
-            }, 1000);
-        }).catch((err) => {
-            this.failureSetGamesMessage = "Whoops, something went wrong. Please try again later."
+        this.act({ commandType: "set_games", participant: this.currentParticipant }, () => {
+            this.currentParticipantEmail = null
+            this.succeeded = "set-games"
         })
+    }
 
+    emailToSend() {
+        const name = messages[this.selectedMessage].email
+        return this.emailSent("message", name, "Sends", (email) => m(LivePreview, {
+            id: "preview-message",
+            title: `The ${email.label} email`,
+            name: name,
+            draft: this.drafts.get(name),
+            context: this.previewContext,
+            preview: (name, draft) => this.previewDraft(name, draft, this.gameChoice),
+        }))
     }
 
     dayCell(key) {
@@ -187,14 +211,15 @@ class LunchtimeBoss {
 
     view() {
         let currentStateMessage = ""
-        if (data.gameOnGameKey) {
-            let winner = data.games.find(g => g.key == data.gameOnGameKey)
-            currentStateMessage = `Game at: ${winner.day} at ${data.gameOnAdjustedTime ? data.gameOnAdjustedTime : winner.time}`
+        if (this.data.gameOnGameKey) {
+            let winner = this.data.games.find(g => g.key == this.data.gameOnGameKey)
+            currentStateMessage = `Game at: ${winner.day} at ${this.data.gameOnAdjustedTime ? this.data.gameOnAdjustedTime : winner.time}`
         }
-        return [
-            m("h2", "🅱️ ", m("span.green", "Lunchtime"), " (week of ", data.weekOf, ")"),
-            m("h3", "Current State: ", m("span.bold.green", data.state.toUpperCase()), m("span.bold", ` `)),
-            data.gameOnGameKey && m("h3", `Game On: ${data.gameOnGameFullStartTime}`),
+        return m("#page",
+            this.errorBanner(),
+            m("h2", "🅱️ ", m("span.green", "Lunchtime"), " (week of ", this.data.weekOf, ")"),
+            m("h3", "Current State: ", m("span.bold.green", this.data.state.toUpperCase()), m("span.bold", ` `)),
+            this.data.gameOnGameKey && m("h3", `Game On: ${this.data.gameOnGameFullStartTime}`),
             m("h3", "Send a Message"),
             // a row of buttons to select the kind of message to send
             m(".info", "I want to..."),
@@ -221,18 +246,9 @@ class LunchtimeBoss {
                 }, "Send No Game"),
             ),
 
-            this.showMessageSendForm && m("textarea#additional-content.full-width", {
-                placeholder: "Additional Content (optional)\nThis is sent on top of the canned message.",
-                rows: 3,
-                maxLength: 1000,
-                value: this.additionalContent,
-                onchange: (e) => {
-                    this.additionalContent = e.target.value
-                }
-            }),
             this.showGamePicker && m(".info.bold", "Choose the winning game:"),
             this.showGamePicker && m(".button-row",
-                data.games.map(game => {
+                this.data.games.map(game => {
                     let count = this.countForGame(game.key)
                     return m(".game-option", {
                         id: "game-option-" + game.key,
@@ -249,21 +265,22 @@ class LunchtimeBoss {
                 type: "text",
                 placeholder: "Override Start Time (optional).  Use this to pick out half-times",
                 value: this.gameOnAdjustedTime,
-                onchange: (e) => {
+                oninput: (e) => {
                     this.gameOnAdjustedTime = e.target.value
                 }
             }),
-            this.successSendMessage ? m(".message.success.full-width", this.successSendMessage) : null,
-            this.failureSendMessage ? m(".message.failure.full-width", this.failureSendMessage) : null,
+            this.succeeded == "send" && m(".message.success.full-width", { role: "status" }, "Got it, thanks!"),
+            this.showMessageSendForm && this.emailToSend(),
             this.showMessageSendForm && m(".button-row",
                 m("button.confirm-message", {
                     disabled: !this.enableMessageSendButton,
                     onclick: () => this.sendMessage(),
                 }, "Send " + this.selectedMessage),
             ),
+            this.emailsSection(this.previewContext, (name, draft) => this.previewDraft(name, draft, this.gameChoice)),
             m("h3", "Manage Players"),
             m(".pcs",
-                data.participants.map(p => m(".pc",
+                this.data.participants.map(p => m(".pc",
                     {
                         class: this.currentParticipantEmail && this.currentParticipantEmail.equals(p.address) ? "selected" : "",
                         onclick: () => {
@@ -321,14 +338,12 @@ class LunchtimeBoss {
                     }
                 }
             }),
-            this.successSetGamesMessage ? m(".message.set-games.success.full-width", this.successSetGamesMessage) : null,
-            this.failureSetGamesMessage ? m(".message.set-games.failure.full-width", this.failureSetGamesMessage) : null,
+            this.succeeded == "set-games" && m(".message.set-games.success.full-width", { role: "status" }, "Got it, thanks!"),
             m("button.submit.full-width", {
-                disabled: !this.currentParticipantEmailIsValid,
+                disabled: this.busy || !this.currentParticipantEmailIsValid,
                 onclick: () => this.submitGames(),
             }, "Submit"),
-
-        ]
+        )
     }
 }
 

@@ -45,14 +45,17 @@ type Email struct {
 	// TimeChange explains a new start time, and makes the time shout.
 	TimeChange string
 	// Forecast is nil to say nothing about the weather, and a zero Forecast to say there isn't one yet.
-	Forecast   *weather.Forecast
-	GIF        GIF
-	Message    mail.Markdown
-	Lede       string
-	Where      *Link
-	Bring      []Shirt
-	SignUp     *SignUp
+	Forecast *weather.Forecast
+	GIF      GIF
+	Message  mail.Markdown
+	Lede     string
+	Where    *Link
+	Bring    []Shirt
+	SignUp   *SignUp
+	// Calendar comes before the place and the shirts, with the sign-up both above and below it.
+	Calendar   *Calendar
 	Players    *Players
+	Join       *Link
 	Postscript string
 	Footer     string
 }
@@ -73,6 +76,8 @@ var (
 	BlueShirt  = Shirt{Name: "Blue shirt", Color: "#2d6dad", Outline: "#2d6dad"}
 	WhiteShirt = Shirt{Name: "White shirt", Color: "#fdfefd", Outline: "#999999"}
 )
+
+var JamesBiblePark = Link{Label: "James Bible Park", URL: "https://maps.app.goo.gl/P1vm2nkZdYLGZbxb9"}
 
 type SignUp struct {
 	Primary  Link
@@ -100,14 +105,18 @@ func (p Players) Total() string {
 	for _, player := range p.SignedUp {
 		total += player.Count
 	}
-	out := fmt.Sprintf("%d players", total)
-	if total == 1 {
-		out = "1 player"
-	}
+	out := playerCount(total)
 	if p.Celebrate {
 		out += " 🎉"
 	}
 	return out
+}
+
+func playerCount(count int) string {
+	if count == 1 {
+		return "1 player"
+	}
+	return fmt.Sprintf("%d players", count)
 }
 
 func (p Players) NoOne() string {
@@ -157,8 +166,12 @@ func (e Email) Body() mail.Rendered {
 
 // HTML is a fragment with every style inline: mail clients and Google Groups drop <head> and <style>.
 func (e Email) HTML() string {
+	return render("email", e)
+}
+
+func render(name string, data any) string {
 	out := &strings.Builder{}
-	if err := templates.ExecuteTemplate(out, "email", e); err != nil {
+	if err := templates.ExecuteTemplate(out, name, data); err != nil {
 		panic(err)
 	}
 	return out.String()
@@ -172,9 +185,11 @@ func (e Email) Text() string {
 		e.GIF.text(),
 		e.messageText(),
 		e.Lede,
+		e.calendarText(),
 		joinNonEmpty("\n", e.whereText(), e.bringText()),
-		e.signUpText(),
+		e.signUpBelowTilesText(),
 		e.playersText(),
+		e.joinText(),
 		e.Postscript,
 		joinNonEmpty("\n", e.Footer, "Disco 🪩", "sedenverultimate.net (https://www.sedenverultimate.net)"),
 	)
@@ -220,6 +235,27 @@ func (e Email) bringText() string {
 		names = append(names, shirt.Name)
 	}
 	return "Bring: " + strings.Join(names, ", ")
+}
+
+func (e Email) calendarText() string {
+	if e.Calendar == nil {
+		return ""
+	}
+	return joinNonEmpty("\n\n", e.signUpText(), e.Calendar.text(), e.signUpText())
+}
+
+func (e Email) signUpBelowTilesText() string {
+	if e.Calendar != nil {
+		return ""
+	}
+	return e.signUpText()
+}
+
+func (e Email) joinText() string {
+	if e.Join == nil {
+		return ""
+	}
+	return "- " + e.Join.text()
 }
 
 func (e Email) signUpText() string {
