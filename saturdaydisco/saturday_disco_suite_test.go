@@ -135,12 +135,7 @@ func HavePoll(poll bool) OmegaMatcher {
 	return HaveField("Poll", poll)
 }
 
-var countMarkers = []string{"We have quorum", "Players", "Total", "signed up so far", "missed your reply"}
-
 func HaveNoCounts() OmegaMatcher {
-	matchers := []OmegaMatcher{}
-	for _, marker := range countMarkers {
-		matchers = append(matchers, Not(ContainSubstring(marker)))
-	}
-	return HaveText(And(matchers...))
+	noCounts := Not(MatchRegexp(`(?i)\d (more )?players?|signed up|missed your reply`))
+	return And(HaveText(noCounts), HaveHTML(noCounts))
 }

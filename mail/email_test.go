@@ -22,6 +22,15 @@ var _ = Describe("Email", func() {
 		Ω(email.HTML).Should(Equal(""))
 	})
 
+	It("can send a body that's already rendered, untouched, below a markdown one", func() {
+		rendered := Rendered{Text: "*as is*", HTML: "<table>\n\n    <tr><td>*as is* 1/2</td></tr></table>"}
+		Ω(E().WithBody(rendered)).Should(Equal(Email{Text: rendered.Text, HTML: rendered.HTML}))
+
+		email := E().WithBody(Markdown("Hey **boss**")).AndBody(rendered)
+		Ω(email.Text).Should(Equal("Hey boss\n\n*as is*"))
+		Ω(email.HTML).Should(Equal("<p>Hey <strong>boss</strong></p>\n\n" + rendered.HTML))
+	})
+
 	It("has a convenient little DSL", func() {
 		email := E().WithFrom("onsijoe@gmail.com").
 			WithTo("player@example.com", "another@example.com").

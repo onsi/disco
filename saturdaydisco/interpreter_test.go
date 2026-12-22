@@ -22,7 +22,18 @@ var _ = Describe("Interpreter", func() {
 		interpreter = NewInterpreter(GinkgoWriter)
 	})
 
-	invitation := "Please let me know if you'll be joining us this Saturday 9/20.\n\nHow do I sign up?\n\nJust reply to this e-mail and say \"in\" if you're coming .  If you're bringing players with you say something like \"In and bringing 2 others.\"\n\nDisco 🪩"
+	const signUpURL = "https://www.sedenverultimate.net/saturday/5f0c1c8e-7a53-4c55-9d0c-3f6f3b1f2a77"
+	invitation := strings.Join([]string{
+		"🥏", "Who’s in?", "Saturday 9/20", "10:00am",
+		"🌤️", "Mostly Sunny", "😎", "72º", "💧", "10%", "💨", "8 mph",
+		"📍 WHERE", "James Bible Park <https://maps.app.goo.gl/P1vm2nkZdYLGZbxb9>", "Tap for the map",
+		"🎒 BRING", "Red shirt", "Blue shirt", "White shirt",
+		"🙋 I’m in! <" + signUpURL + "?in=1>",
+		"Me +1 <" + signUpURL + "?in=2>", "Me +2 <" + signUpURL + "?in=3>", "More… <" + signUpURL + ">",
+		"Or just reply “in” to this email.",
+		"We also play at lunch during the week.",
+		"*Disco 🪩* · sedenverultimate.net <https://www.sedenverultimate.net>",
+	}, "\n")
 	quoted := "On Thu, Sep 18, 2025 at 2:00 PM Saturday Disco <saturday@sedenverultimate.net> wrote:\n> " + strings.ReplaceAll(invitation, "\n", "\n> ")
 	outlookQuoted := "________________________________\nFrom: Saturday Disco <saturday@sedenverultimate.net>\nSent: Thursday, September 18, 2025 2:00 PM\nSubject: Saturday Bible Park Frisbee 9/20\n\n" + invitation
 
@@ -52,6 +63,7 @@ var _ = Describe("Interpreter", func() {
 		Entry(nil, "In!\n\n"+quoted, 0, CommandPlayerSetCount, 1),
 		Entry(nil, "Can't make it this week, sorry\n\n"+quoted, 0, CommandPlayerSetCount, 0),
 		Entry(nil, "in\n\n"+outlookQuoted, 0, CommandPlayerSetCount, 1),
+		Entry(nil, "Nope, out of town\n\n"+outlookQuoted, 0, CommandPlayerSetCount, 0),
 
 		//updating counts
 		Entry(nil, "I can't make it anymore :(  Sorry", 1, CommandPlayerSetCount, 0),
@@ -68,5 +80,7 @@ var _ = Describe("Interpreter", func() {
 		Entry(nil, "By the way, there's an ultimate game showing on ESPN 7.  Anybody interested?", 0, CommandPlayerIgnore),
 		Entry(nil, "Thanks for organizing!\n\n"+quoted, 1, CommandPlayerIgnore),
 		Entry(nil, "Maybe - I'll know by Friday", 0, CommandPlayerIgnore),
+		Entry(nil, "Not sure yet, will let you know\n\n"+quoted, 0, CommandPlayerIgnore),
+		Entry(nil, "Is there parking nearby?\n\n"+outlookQuoted, 0, CommandPlayerIgnore),
 	)
 })

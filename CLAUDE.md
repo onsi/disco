@@ -11,9 +11,9 @@ machines that invite players, count replies, and call game / no-game with the bo
   fake in-memory DB seeded with sample snapshots (so the web pages have something to render), but
   the weather emoji cache still talks to real S3 under `DEV/`.
 - `saturdaydisco/` — the Saturday game. The boss drives it from a weekly dashboard
-  (`/saturday/:bossguid`) through the synchronous `HandleDashboardCommand`. The poll is off by
-  default; only in a poll week does an LLM interpret player replies into head counts
-  (`interpreter.go`). Templates are `templates/*.tmpl.md` (markdown → HTML). The dashboard specs
+  (`/saturday/:bossguid`) through the synchronous `HandleDashboardCommand`; players sign up on their
+  own page (`/saturday/:playerguid`). The poll is off by default; only in a poll week does an LLM
+  interpret player replies into head counts (`interpreter.go`). Templates are `templates/*.tmpl.md` (markdown → HTML). The dashboard specs
   (`saturday_dashboard_test.go`) drive a browser too (Biloba); the state-machine specs don't.
 - `lunchtimedisco/` — the weekday lunchtime game. Players pick game slots on a web page
   (`/lunchtime/:guid`); the boss drives it from a separate boss page (`/lunchtime/:bossguid`).
@@ -23,6 +23,7 @@ machines that invite players, count replies, and call game / no-game with the bo
   PROD, rebuilt every request in DEV. So `node_modules` must exist wherever the binary runs.
 - `mail/` — `Email`/`EmailAddress` types, inbound parsing of forwardemail.net's JSON, `Outbox` (real
   SMTP) and `FakeOutbox`.
+- `scoreboard/` — the design of the list emails: one struct renders both the HTML and the plain text.
 - `weather/` — api.weather.gov forecasts plus an LLM-picked emoji per short forecast, cached in S3.
 - `askclaude/` — the LLM client: Claude Haiku (`claude-haiku-5-5`) via the Anthropic Go SDK, with
   structured outputs so callers always get schema-valid JSON. Haiku 5.5 rejects `temperature`; the

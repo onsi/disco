@@ -45,6 +45,14 @@ func NextSaturdayAt10Or1030(now time.Time) time.Time {
 	return target.Add(time.Minute * 30)
 }
 
+// PreviousSaturdayStart is the start two Saturdays before; its wall-clock time differs on exactly the first two Saturdays after the clocks change.
+func PreviousSaturdayStart(saturday time.Time) (previous time.Time, changed bool) {
+	saturday = saturday.In(Timezone)
+	previous = NextSaturdayAt10Or1030(time.Date(saturday.Year(), saturday.Month(), saturday.Day()-14, 0, 0, 0, 0, Timezone))
+	changed = previous.Hour() != saturday.Hour() || previous.Minute() != saturday.Minute()
+	return previous, changed
+}
+
 func DayOfAt6am(t time.Time) time.Time {
 	t = t.In(Timezone)
 	return time.Date(t.Year(), t.Month(), t.Day(), 6, 0, 0, 0, Timezone)

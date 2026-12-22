@@ -1,10 +1,10 @@
 package saturdaydisco
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/onsi/disco/mail"
+	"github.com/onsi/disco/scoreboard"
 	"github.com/onsi/say"
 )
 
@@ -75,30 +75,30 @@ func (p Participants) Count() int {
 	return total
 }
 
-func (p Participants) Public() string {
-	if p.Count() == 0 {
-		return "No one's signed up yet"
-	}
-
-	validP := Participants{}
+// Public is all that anyone but the boss may see of who's coming.
+func (p Participants) Public() []scoreboard.Player {
+	players := []scoreboard.Player{}
 	for _, participant := range p {
 		if participant.Count > 0 {
-			validP = append(validP, participant)
+			players = append(players, scoreboard.Player{Name: publicName(participant.Address), Count: participant.Count})
 		}
 	}
-	out := &strings.Builder{}
-	for i, participant := range validP {
-		out.WriteString(participant.Address.Name())
-		if participant.Count > 1 {
-			fmt.Fprintf(out, " **(%d)**", participant.Count)
-		}
-		if i < len(validP)-2 {
-			out.WriteString(", ")
-		} else if i == len(validP)-2 {
-			out.WriteString(" and ")
-		}
+	return players
+}
+
+// A display name is sometimes the address itself, which other players mustn't see.
+func publicName(address mail.EmailAddress) string {
+	if name := withoutAddress(address.Name()); name != "" {
+		return name
 	}
-	return out.String()
+	return withoutAddress(address.Address())
+}
+
+func withoutAddress(name string) string {
+	const wrapping = `"'“”‘’<>()[] `
+	name, _, _ = strings.Cut(strings.Trim(name, wrapping), "@")
+	name, _, _ = strings.Cut(name, "<")
+	return strings.Trim(name, wrapping)
 }
 
 func (p Participants) dup() Participants {

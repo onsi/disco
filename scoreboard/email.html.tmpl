@@ -1,0 +1,92 @@
+{{define "font"}}font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif{{end -}}
+
+{{define "email" -}}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#e9efeb" style="background:#e9efeb">
+<tr><td align="center" bgcolor="#e9efeb" style="background:#e9efeb;padding:16px 10px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:520px">
+{{template "header" .}}
+{{- if .Forecast}}{{template "weather" .}}{{end}}
+<tr><td align="left" bgcolor="#fdfefd" style="background:#fdfefd;color:#26302b;{{template "font"}};padding:18px 18px 2px;border-radius:0 0 16px 16px">
+{{- if .MessageHTML}}
+<div style="color:#26302b;{{template "font"}};font-size:17px;line-height:25px;word-break:break-word">{{.MessageHTML}}</div>
+{{- end}}
+{{- if .Lede}}
+<div style="color:#26302b;{{template "font"}};font-size:18px;line-height:26px;text-align:{{if .Message}}left{{else}}center{{end}};padding-bottom:16px">{{.Lede}}</div>
+{{- end}}
+{{- if or .Where .Bring}}{{template "tiles" .}}{{end}}
+{{- with .SignUp}}{{template "sign_up" .}}{{end}}
+{{- with .Players}}{{template "players" .}}{{end}}
+{{- if .Postscript}}
+<div style="color:#5b655f;{{template "font"}};font-size:14px;line-height:21px;text-align:center;padding-bottom:16px">{{.Postscript}}</div>
+{{- end}}
+</td></tr>
+<tr><td align="center" bgcolor="#e9efeb" style="background:#e9efeb;color:#5b655f;{{template "font"}};font-size:14px;line-height:21px;padding:16px">
+{{- if .Footer}}{{.Footer}}<br>{{end}}<b>Disco 🪩</b> · <a href="https://www.sedenverultimate.net" target="_blank" style="color:#1c7a49">sedenverultimate.net</a></td></tr>
+</table>
+</td></tr>
+</table>
+{{end}}
+
+{{define "header"}}<tr><td align="center" bgcolor="{{.Palette.Background}}" style="background:{{.Palette.Background}};color:{{.Palette.Text}};{{template "font"}};padding:24px 16px 20px;border-radius:16px 16px 0 0">
+<div style="font-size:52px;line-height:60px">{{.Emoji}}</div>
+<div style="color:{{.Palette.Text}};font-size:40px;line-height:46px;font-weight:900;letter-spacing:-1px;word-break:break-word">{{.Headline}}</div>
+{{- if .Tagline}}
+<div style="color:{{.Palette.Text}};font-size:18px;line-height:26px;font-weight:700;margin-top:4px">{{.Tagline}}</div>
+{{- end}}
+<div style="color:{{.Palette.Text}};font-size:21px;font-weight:700;margin-top:6px">{{.Date}}</div>
+{{- if .TimeChange}}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:14px"><tr><td align="center" bgcolor="#1f2937" style="background:#1f2937;color:#ffe14d;{{template "font"}};border-radius:12px;padding:12px">
+<div style="color:#ffe14d;font-size:16px;font-weight:900;letter-spacing:1px">⏰ NEW START TIME ⏰</div>
+<div style="color:#ffe14d;font-size:46px;line-height:54px;font-weight:900">{{.Time}}</div>
+<div style="color:#ffffff;font-size:15px;font-weight:700">{{.TimeChange}}</div>
+</td></tr></table>
+{{- else if .Time}}
+<div style="color:{{.Palette.Text}};font-size:46px;line-height:52px;font-weight:900">{{.Time}}</div>
+{{- end}}
+</td></tr>{{end}}
+
+{{define "weather"}}
+<tr><td align="center" bgcolor="{{.Palette.Strip}}" style="background:{{.Palette.Strip}};color:{{.Palette.Text}};{{template "font"}};font-size:14px;font-weight:700;padding:12px 8px">
+{{- if .Forecast.IsZero}}{{.NoForecast}}{{else -}}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="2" border="0"><tr>
+{{- range .WeatherCells}}
+<td align="center" valign="top" width="25%" bgcolor="{{$.Palette.Strip}}" style="background:{{$.Palette.Strip}};color:{{$.Palette.Text}};{{template "font"}};font-size:14px;font-weight:700"><div style="font-size:26px;line-height:32px;height:32px">{{.Emoji}}</div>{{.Text}}</td>
+{{- end}}
+</tr></table>
+{{- end}}</td></tr>{{end}}
+
+{{define "tiles"}}
+<div style="padding-bottom:16px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+{{- with .Where}}
+<td width="48%" align="left" valign="top" bgcolor="#eef4f0" style="background:#eef4f0;color:#26302b;{{template "font"}};border-radius:12px;padding:14px 12px"><div style="color:#5b655f;font-size:13px;font-weight:800;letter-spacing:.5px">📍 WHERE</div><div style="font-size:18px;line-height:24px;font-weight:800;margin-top:4px"><a href="{{.URL}}" target="_blank" style="color:#1c7a49">{{.Label}}</a></div><div style="color:#5b655f;font-size:14px;line-height:20px;font-weight:600;margin-top:4px">Tap for the map</div></td>
+{{- end}}
+{{- if and .Where .Bring}}
+<td width="16" style="min-width:16px;font-size:0"><div style="width:16px">&nbsp;</div></td>
+{{- end}}
+{{- if .Bring}}
+<td width="48%" align="left" valign="top" bgcolor="#eef4f0" style="background:#eef4f0;color:#26302b;{{template "font"}};border-radius:12px;padding:14px 12px"><div style="color:#5b655f;font-size:13px;font-weight:800;letter-spacing:.5px">🎒 BRING</div><div style="color:#26302b;font-size:18px;line-height:24px;font-weight:800;margin-top:4px;white-space:nowrap">
+{{- range $i, $shirt := .Bring}}{{if $i}}<br>{{end}}<span style="display:inline-block;width:12px;height:12px;border-radius:7px;background:{{.Color}};border:1px solid {{.Outline}};vertical-align:-1px"></span> {{.Name}}{{end}}</div></td>
+{{- end}}
+</tr></table></div>{{end}}
+
+{{define "sign_up"}}
+<div style="padding-bottom:16px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" bgcolor="#2dad6c" style="background:#2dad6c;border-radius:12px"><a href="{{.Primary.URL}}" target="_blank" style="display:block;background:#2dad6c;color:#ffffff;{{template "font"}};font-size:22px;font-weight:800;text-decoration:none;text-align:center;padding:16px 8px;border-radius:12px">{{.Primary.Label}}</a></td></tr></table>
+{{- if .More}}
+<div style="height:8px;line-height:8px;font-size:0">&nbsp;</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+{{- range $i, $link := .More}}
+{{- if $i}}
+<td width="8" style="min-width:8px;font-size:0"><div style="width:8px">&nbsp;</div></td>
+{{- end}}
+<td align="center" width="33%" bgcolor="#e3f4ea" style="background:#e3f4ea;border-radius:12px"><a href="{{.URL}}" target="_blank" style="display:block;background:#e3f4ea;color:#17633c;{{template "font"}};font-size:17px;font-weight:800;text-decoration:none;text-align:center;white-space:nowrap;padding:12px 4px;border-radius:12px">{{.Label}}</a></td>
+{{- end}}
+</tr></table>
+{{- end}}
+{{- if .ReplyURL}}
+<div style="color:#5b655f;{{template "font"}};font-size:14px;line-height:21px;text-align:center;margin-top:12px">Or just <a href="{{.ReplyURL}}" target="_blank" style="color:#1c7a49">reply “in”</a> to this email.</div>
+{{- end}}</div>{{end}}
+
+{{define "players"}}
+<div style="color:#26302b;{{template "font"}};font-size:18px;line-height:26px;padding-bottom:16px;word-break:break-word">
+{{- if .SignedUp}}<b>{{.Total}}</b><br><span style="color:#5b655f">{{range .Listed}}{{.Name}}{{if gt .Count 1}} <b>({{.Count}})</b>{{end}}{{.Separator}}{{end}}</span>
+{{- else}}<span style="color:#5b655f">{{.NoOne}}</span>{{end}}</div>{{end}}

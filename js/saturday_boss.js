@@ -119,7 +119,11 @@ class SaturdayBoss {
             }, (open ? "Hide " : "Show ") + label),
             open && m(".preview", { id: "preview-" + key },
                 m(".preview-subject", "Subject: " + preview.subject),
-                m(".preview-body", m.trust(preview.html)),
+                m("iframe.preview-body", {
+                    title: label,
+                    sandbox: "",
+                    srcdoc: `<!doctype html><meta charset="utf-8"><body style="margin:0;background:#e9efeb">${preview.html}</body>`,
+                }),
             ),
         ]
     }

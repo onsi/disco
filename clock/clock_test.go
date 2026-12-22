@@ -67,6 +67,26 @@ var _ = Describe("Clock", func() {
 		),
 	)
 
+	DescribeTable("PreviousSaturdayStart", func(day time.Time, previous string, changed bool) {
+		start, isNew := clock.PreviousSaturdayStart(clock.NextSaturdayAt10Or1030(day))
+		Expect(start.Format("1/2 3:04pm")).To(Equal(previous))
+		Expect(isNew).To(Equal(changed))
+	},
+		Entry("the last Saturday before the clocks go back", time.Date(2026, time.October, 31, 0, 0, 0, 0, clock.Timezone), "10/17 10:00am", false),
+		Entry("the first Saturday after the clocks go back", time.Date(2026, time.November, 7, 0, 0, 0, 0, clock.Timezone), "10/24 10:00am", true),
+		Entry("the second Saturday after the clocks go back", time.Date(2026, time.November, 14, 0, 0, 0, 0, clock.Timezone), "10/31 10:00am", true),
+		Entry("the third Saturday after the clocks go back", time.Date(2026, time.November, 21, 0, 0, 0, 0, clock.Timezone), "11/7 10:30am", false),
+		Entry("the last Saturday before the clocks go forward", time.Date(2027, time.March, 13, 0, 0, 0, 0, clock.Timezone), "2/27 10:30am", false),
+		Entry("the first Saturday after the clocks go forward", time.Date(2027, time.March, 20, 0, 0, 0, 0, clock.Timezone), "3/6 10:30am", true),
+		Entry("the second Saturday after the clocks go forward", time.Date(2027, time.March, 27, 0, 0, 0, 0, clock.Timezone), "3/13 10:30am", true),
+		Entry("the third Saturday after the clocks go forward", time.Date(2027, time.April, 3, 0, 0, 0, 0, clock.Timezone), "3/20 10:00am", false),
+	)
+
+	It("PreviousSaturdayStart reads the start in Denver, whatever zone it comes in", func() {
+		_, isNew := clock.PreviousSaturdayStart(time.Date(2026, time.November, 21, 10, 30, 0, 0, clock.Timezone).UTC())
+		Expect(isNew).To(BeFalse())
+	})
+
 	Describe("AlarmClock", func() {
 		var c *clock.AlarmClock
 

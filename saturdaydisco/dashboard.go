@@ -80,10 +80,10 @@ func (s *SaturdayDisco) handleDashboardCommand(command DashboardCommand) error {
 		return nil
 	case DashboardGameOn:
 		s.logi(1, "{{green}}boss has asked me to send game-on{{/}}")
-		return s.sendEmail(s.emailForList("game_on", s.emailData().WithMessage("%s", message)), StateGameOnSent, nil)
+		return s.sendEmail(s.emailForList(s.emailData().WithMessage("%s", message).gameOnEmail()), StateGameOnSent, nil)
 	case DashboardNoGame:
 		s.logi(1, "{{red}}boss has asked me to send no-game{{/}}")
-		return s.sendEmail(s.emailForList("no_game", s.emailData().WithMessage("%s", message)), StateNoGameSent, nil)
+		return s.sendEmail(s.emailForList(s.emailData().WithMessage("%s", message).noGameEmail()), StateNoGameSent, nil)
 	case DashboardBadger:
 		if !s.Poll {
 			return errors.New("there is no poll this week, so there is no one to badger")
@@ -92,7 +92,7 @@ func (s *SaturdayDisco) handleDashboardCommand(command DashboardCommand) error {
 			return fmt.Errorf("it's too late to badger the list (state: %s)", s.State)
 		}
 		s.logi(1, "{{green}}boss has asked me to send a badger{{/}}")
-		if err := s.sendEmailWithNoTransition(s.emailForList("badger", s.emailData().WithMessage("%s", message))); err != nil {
+		if err := s.sendEmailWithNoTransition(s.emailForList(s.emailData().WithMessage("%s", message).badgerEmail())); err != nil {
 			return err
 		}
 		s.LastBadgerAt = s.alarmClock.Time()
@@ -147,7 +147,7 @@ func (s *SaturdayDisco) runPoll(message string) error {
 		state = StateAwaitingCall
 	}
 	s.logi(1, "{{green}}boss is running a poll, sending invitation e-mail{{/}}")
-	err := s.sendEmail(s.emailForList("invitation", s.emailData().WithMessage("%s", message)), state, nil)
+	err := s.sendEmail(s.emailForList(s.emailData().WithMessage("%s", message).invitationEmail()), state, nil)
 	if err != nil {
 		return err
 	}
@@ -161,11 +161,11 @@ func (s *SaturdayDisco) answerAsk(approved bool, message string) error {
 	case StateRequestedGameOnApproval:
 		if !approved {
 			s.logi(1, "{{green}}boss says it's not ok to send game on, sending no-game e-mail{{/}}")
-			return s.sendEmail(s.emailForList("no_game", data), StateNoGameSent, nil)
+			return s.sendEmail(s.emailForList(data.noGameEmail()), StateNoGameSent, nil)
 		}
 		if s.hasQuorum() {
 			s.logi(1, "{{green}}boss says it's ok to send game on, sending game-on e-mail{{/}}")
-			return s.sendEmail(s.emailForList("game_on", data), StateGameOnSent, nil)
+			return s.sendEmail(s.emailForList(data.gameOnEmail()), StateGameOnSent, nil)
 		}
 		s.logi(1, "{{red}}boss says it's ok to send game on, but we don't have quorum, asking about no-game instead{{/}}")
 		return s.askBossForNoGame(data, nil)
@@ -176,7 +176,7 @@ func (s *SaturdayDisco) answerAsk(approved bool, message string) error {
 		}
 		if approved {
 			s.logi(1, "{{green}}boss says it's ok to send no game, sending no-game e-mail{{/}}")
-			return s.sendEmail(s.emailForList("no_game", data), StateNoGameSent, nil)
+			return s.sendEmail(s.emailForList(data.noGameEmail()), StateNoGameSent, nil)
 		}
 		s.logi(1, "{{green}}boss says not to send the no-game email so i'm pausing{{/}}")
 		s.transitionTo(StateAbort)
@@ -271,24 +271,17 @@ type Preview struct {
 	HTML    string `json:"html"`
 }
 
-func (e TemplateData) preview(name string) Preview {
-	e.Message = ""
-	return Preview{
-		Subject: renderSubject(name, e),
-		HTML:    mail.E().WithBody(mail.Markdown(renderBody(name, e))).HTML,
-	}
-}
-
 func (e TemplateData) Previews() map[string]Preview {
+	e.Message = ""
 	previews := map[string]Preview{
-		"gameOn": e.preview("game_on"),
-		"noGame": e.preview("no_game"),
+		"gameOn": e.gameOnEmail().preview(),
+		"noGame": e.noGameEmail().preview(),
 	}
 	if e.Allowed().RunPoll {
-		previews["invitation"] = e.preview("invitation")
+		previews["invitation"] = e.invitationEmail().preview()
 	}
 	if e.Allowed().Badger {
-		previews["badger"] = e.preview("badger")
+		previews["badger"] = e.badgerEmail().preview()
 	}
 	return previews
 }

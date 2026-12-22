@@ -357,20 +357,26 @@ func renderBody(name string, data TemplateData) string {
 	return b.String()
 }
 
-func (s *SaturdayDisco) emailForBoss(name string, data TemplateData) mail.Email {
-	return mail.E().
+func (s *SaturdayDisco) emailForBoss(name string, data TemplateData, previews ...listEmail) mail.Email {
+	email := mail.E().
 		WithFrom(s.config.SaturdayDiscoEmail).
 		WithTo(s.config.BossEmail).
 		WithSubject(renderSubject(name, data)).
 		WithBody(mail.Markdown(renderBody(name, data)))
+	for _, preview := range previews {
+		email = email.
+			AndBody(mail.Markdown("---\n\n**" + preview.name + " - Subject: " + preview.subject + "**")).
+			AndBody(preview.design.Body())
+	}
+	return email
 }
 
-func (s *SaturdayDisco) emailForList(name string, data TemplateData) mail.Email {
+func (s *SaturdayDisco) emailForList(email listEmail) mail.Email {
 	return mail.E().
 		WithFrom(s.config.SaturdayDiscoEmail).
 		WithTo(s.config.SaturdayDiscoList).
-		WithSubject(renderSubject(name, data)).
-		WithBody(mail.Markdown(renderBody(name, data)))
+		WithSubject(email.subject).
+		WithBody(email.design.Body())
 }
 
 func (s *SaturdayDisco) dance() {
@@ -487,7 +493,7 @@ func (s *SaturdayDisco) performNextEvent() {
 		s.sendEmail(s.emailForBoss("plan", data), StatePlanSent, s.retryNextEventErrorHandler)
 	case StatePlanSent:
 		s.logi(1, "{{green}}no poll, sending game-on{{/}}")
-		s.sendEmail(s.emailForList("game_on", data),
+		s.sendEmail(s.emailForList(data.gameOnEmail()),
 			StateGameOnSent, s.retryNextEventErrorHandler)
 	case StateInviteSent:
 		if s.hasQuorum() {
@@ -495,7 +501,7 @@ func (s *SaturdayDisco) performNextEvent() {
 			s.transitionTo(StateAwaitingCall)
 		} else {
 			s.logi(1, "{{coral}}we're short, nudging the boss about a badger{{/}}")
-			s.sendEmail(s.emailForBoss("badger_nudge", data.WithNextEvent(s.fridayCall())),
+			s.sendEmail(s.emailForBoss("badger_nudge", data.WithNextEvent(s.fridayCall()), data.badgerEmail()),
 				StateAwaitingCall, s.retryNextEventErrorHandler)
 		}
 	case StateAwaitingCall:
@@ -509,7 +515,7 @@ func (s *SaturdayDisco) performNextEvent() {
 	case StateRequestedGameOnApproval:
 		if s.hasQuorum() {
 			s.logi(1, "{{green}}we have quorum and time's up! sending game-on{{/}}")
-			s.sendEmail(s.emailForList("game_on", data),
+			s.sendEmail(s.emailForList(data.gameOnEmail()),
 				StateGameOnSent, s.retryNextEventErrorHandler)
 		} else {
 			s.logi(1, "{{coral}}we lost quorum.  asking for permission to send no-game{{/}}")
@@ -521,23 +527,23 @@ func (s *SaturdayDisco) performNextEvent() {
 			s.askBossForGameOn(data, s.retryNextEventErrorHandler)
 		} else {
 			s.logi(1, "{{green}}time's up, sending no-game e-mail{{/}}")
-			s.sendEmail(s.emailForList("no_game", data),
+			s.sendEmail(s.emailForList(data.noGameEmail()),
 				StateNoGameSent, s.retryNextEventErrorHandler)
 		}
 	case StateGameOnSent:
-		s.sendEmail(s.emailForList("reminder", data), StateReminderSent, s.retryNextEventErrorHandler)
+		s.sendEmail(s.emailForList(data.reminderEmail()), StateReminderSent, s.retryNextEventErrorHandler)
 	case StateNoGameSent, StateReminderSent, StateAbort:
 		s.reset()
 	}
 }
 
 func (s *SaturdayDisco) askBossForGameOn(data TemplateData, onFailure func(mail.Email, error)) error {
-	return s.sendEmail(s.emailForBoss("request_game_on_approval", data.WithNextEvent(s.alarmClock.Time().Add(ApprovalTime))),
+	return s.sendEmail(s.emailForBoss("request_game_on_approval", data.WithNextEvent(s.alarmClock.Time().Add(ApprovalTime)), data.gameOnEmail(), data.noGameEmail()),
 		StateRequestedGameOnApproval, onFailure)
 }
 
 func (s *SaturdayDisco) askBossForNoGame(data TemplateData, onFailure func(mail.Email, error)) error {
-	return s.sendEmail(s.emailForBoss("request_no_game_approval", data.WithNextEvent(s.alarmClock.Time().Add(ApprovalTime))),
+	return s.sendEmail(s.emailForBoss("request_no_game_approval", data.WithNextEvent(s.alarmClock.Time().Add(ApprovalTime)), data.noGameEmail()),
 		StateRequestedNoGameApproval, onFailure)
 }
 

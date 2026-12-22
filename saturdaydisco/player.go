@@ -23,7 +23,7 @@ type Player struct {
 	Email string `json:"email"`
 }
 
-// NewPlayer cleans up what a player typed: the name ends up in markdown e-mails to the whole list.
+// NewPlayer cleans up what a player typed: the name ends up in markdown e-mails to the boss.
 func NewPlayer(name string, email string) (Player, error) {
 	player := Player{Name: cleanPlayerName(name), Email: strings.TrimSpace(email)}
 	if !strings.ContainsFunc(player.Name, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
@@ -110,19 +110,11 @@ func (e TemplateData) playerStatus() string {
 	return "open"
 }
 
-// A display name is sometimes the address itself, which other players mustn't see.
-func publicName(address mail.EmailAddress) string {
-	name, _, _ := strings.Cut(address.Name(), "@")
-	return strings.Trim(name, `"<> `)
-}
-
 // JSONForPlayer goes to anyone on the list, so everyone but the remembered player appears by first name and count alone.
 func (e TemplateData) JSONForPlayer(you *Player) string {
 	players := []map[string]any{}
-	for _, participant := range e.Participants {
-		if participant.Count > 0 {
-			players = append(players, map[string]any{"name": publicName(participant.Address), "count": participant.Count})
-		}
+	for _, player := range e.Participants.Public() {
+		players = append(players, map[string]any{"name": player.Name, "count": player.Count})
 	}
 
 	var remembered map[string]any

@@ -11,6 +11,11 @@ import (
 
 type Markdown string
 
+type Rendered struct {
+	Text string
+	HTML string
+}
+
 type Email struct {
 	MessageID string
 	InReplyTo string
@@ -64,25 +69,22 @@ func renderMarkdown(md Markdown) string {
 	return fractionEntities.Replace(string(rendered))
 }
 
+func renderBody(body any) (text string, html string) {
+	switch body := body.(type) {
+	case Markdown:
+		return stripMarkdown(body), renderMarkdown(body)
+	case Rendered:
+		return body.Text, body.HTML
+	case string:
+		return body, ""
+	}
+	panic("invalid type for body")
+}
+
 func synthesizeReplyBodies(email Email, body any) (string, string) {
 	lines := strings.Split(email.Text, "\n")
 
-	var bodyText string
-	var bodyHTML string
-	var hasHTML bool
-
-	switch body := body.(type) {
-	case Markdown:
-		bodyText = stripMarkdown(body)
-		bodyHTML = renderMarkdown(body)
-		hasHTML = true
-	case string:
-		bodyText = body
-		bodyHTML = ""
-		hasHTML = false
-	default:
-		panic("invalid type for body")
-	}
+	bodyText, bodyHTML := renderBody(body)
 
 	text := &strings.Builder{}
 	text.WriteString(bodyText)
@@ -97,7 +99,7 @@ func synthesizeReplyBodies(email Email, body any) (string, string) {
 	}
 
 	html := &strings.Builder{}
-	if hasHTML {
+	if bodyHTML != "" {
 		html.WriteString(bodyHTML)
 		fmt.Fprintf(html, "\n<div><blockquote type=\"cite\">On %s, %s wrote:<br><br></blockquote></div>", stdlibhtml.EscapeString(email.Date), stdlibhtml.EscapeString(email.From.String()))
 		html.WriteString("\n<blockquote type=\"cite\"><div>")
@@ -138,17 +140,14 @@ func (e Email) WithSubject(subject string) Email {
 }
 
 func (e Email) WithBody(body any) Email {
-	switch body := body.(type) {
-	case Markdown:
-		e.Text = stripMarkdown(body)
-		e.HTML = renderMarkdown(body)
-	case string:
-		e.Text = body
-		e.HTML = ""
-	default:
-		panic("invalid type for body")
-	}
+	e.Text, e.HTML = renderBody(body)
+	return e
+}
 
+func (e Email) AndBody(body any) Email {
+	text, html := renderBody(body)
+	e.Text += "\n\n" + text
+	e.HTML += "\n" + html
 	return e
 }
 
