@@ -23,6 +23,7 @@ type Config struct {
 	IncomingLunchtimeEmailGUID string
 	AnthropicKey               string
 	GiphyKey                   string
+	KlipyKey                   string
 
 	AWSAccessKey string
 	AWSSecretKey string
@@ -52,6 +53,7 @@ func LoadConfig() Config {
 		IncomingLunchtimeEmailGUID: os.Getenv("INCOMING_LUNCHTIME_EMAIL_GUID"),
 		AnthropicKey:               os.Getenv("ANTHROPIC_KEY"),
 		GiphyKey:                   os.Getenv("GIPHY_KEY"),
+		KlipyKey:                   os.Getenv("KLIPY_KEY"),
 		AWSAccessKey:               os.Getenv("AWS_ACCESS_KEY"),
 		AWSSecretKey:               os.Getenv("AWS_SECRET_KEY"),
 		AWSRegion:                  os.Getenv("AWS_REGION"),

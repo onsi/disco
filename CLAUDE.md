@@ -28,8 +28,12 @@ machines that invite players, count replies, and call game / no-game with the bo
   SMTP) and `FakeOutbox`.
 - `scoreboard/` — the design of the list emails: one struct renders both the HTML and the plain text.
 - `weather/` — api.weather.gov forecasts plus an LLM-picked emoji per short forecast, cached in S3.
-- `giphy/` — GIPHY search for the email editor's GIF picker. With no `GIPHY_KEY` the picker only takes
-  a pasted address.
+- `gifsearch/` — the email editor's GIF and meme search: asks every service that has a key at the same time and
+  alternates their results. A service that fails is logged and left out. With neither `GIPHY_KEY` nor `KLIPY_KEY`
+  there is no search. The editor's meme maker (`js/meme_maker.js`) is separate: the browser talks to memegen.link itself,
+  and the email links to the picture there.
+- `giphy/` — the GIPHY client, the `GIF` shape every service returns, and the `Fetcher` that keeps API keys out of errors.
+- `klipy/` — the KLIPY client, for its animated GIFs and its still memes. One editor search costs two KLIPY requests.
 - `askclaude/` — the LLM client: Claude Haiku (`claude-haiku-5-5`) via the Anthropic Go SDK, with
   structured outputs so callers always get schema-valid JSON. Haiku 5.5 rejects `temperature`; the
   schema is what pins the output shape.

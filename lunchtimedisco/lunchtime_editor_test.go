@@ -141,6 +141,22 @@ var _ = Describe("Editing the week's emails on the lunchtime boss page", func() 
 		Ω(web.gifs.Queries()).Should(Equal([]string{"turkey"}))
 	})
 
+	It("makes memes", func() {
+		b.StubRequest(HaveSuffix("api.memegen.link/templates/"), biloba.StubResponse{
+			Body:    `[{"id": "fry", "name": "Futurama Fry", "lines": 1, "keywords": [], "example": {"text": []}}]`,
+			Headers: map[string]string{"Content-Type": "application/json", "Access-Control-Allow-Origin": "*"},
+		})
+		b.StubRequest(HavePrefix("https://api.memegen.link/images/"), biloba.StubResponse{
+			Body:    `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="449"/>`,
+			Headers: map[string]string{"Content-Type": "image/svg+xml"},
+		})
+		openPage()
+		b.Click("#gif-tab-meme")
+		b.Click(".meme-template")
+		b.Click("#meme-use")
+		Eventually(editorPreview).Should(haveHTML(ContainSubstring(`<img src="https://api.memegen.link/images/fry/_.jpg?width=600" alt="Futurama Fry"`)))
+	})
+
 	Describe("the email a send button sends", func() {
 		It("is named, says whether it's customized, and opens in the editor", func() {
 			web.saveDraft(EmailNoGame, scoreboard.Draft{Message: "Too **cold**"})

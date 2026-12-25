@@ -3,10 +3,6 @@ package giphy
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"net/http"
 	"net/url"
 	"strconv"
 	"time"
@@ -16,12 +12,11 @@ const (
 	SearchURL = "https://api.giphy.com/v1/gifs/search"
 	Timeout   = 8 * time.Second
 
-	searchLimit = 12
+	// GIPHY caps searches per hour, not results, so one search asks for nearly the 50 it allows.
+	searchLimit = 48
 	// GIPHY refuses a longer query.
 	maxQueryLength = 50
 )
-
-var ErrRateLimited = errors.New("GIPHY's hourly search limit is used up")
 
 type ClientInt interface {
 	Search(ctx context.Context, query string) ([]GIF, error)
@@ -41,9 +36,9 @@ type Image struct {
 }
 
 type Client struct {
-	key  string
-	url  string
-	http *http.Client
+	key     string
+	url     string
+	fetcher Fetcher
 }
 
 func NewClient(key string) *Client {
@@ -51,15 +46,7 @@ func NewClient(key string) *Client {
 }
 
 func NewClientFor(searchURL string, key string, timeout time.Duration) *Client {
-	return &Client{
-		key: key,
-		url: searchURL,
-		http: &http.Client{
-			Timeout: timeout,
-			// Following a redirect would send the key along in the Referer header.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
-	}
+	return &Client{key: key, url: searchURL, fetcher: NewFetcher("GIPHY", timeout)}
 }
 
 type rendition struct {
@@ -80,29 +67,14 @@ func (c *Client) Search(ctx context.Context, query string) ([]GIF, error) {
 	if runes := []rune(query); len(runes) > maxQueryLength {
 		query = string(runes[:maxQueryLength])
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url+"?"+url.Values{
+	var found searchResponse
+	if err := c.fetcher.GetJSON(ctx, c.url+"?"+url.Values{
 		"api_key": {c.key},
 		"q":       {query},
 		"rating":  {"pg"},
 		"limit":   {strconv.Itoa(searchLimit)},
-	}.Encode(), nil)
-	if err != nil {
-		return nil, fmt.Errorf("could not ask GIPHY: %w", withoutURL(err))
-	}
-	response, err := c.http.Do(request)
-	if err != nil {
-		return nil, fmt.Errorf("could not reach GIPHY: %w", withoutURL(err))
-	}
-	defer response.Body.Close()
-	if response.StatusCode == http.StatusTooManyRequests {
-		return nil, ErrRateLimited
-	}
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GIPHY answered with status %d", response.StatusCode)
-	}
-	var found searchResponse
-	if err := json.NewDecoder(response.Body).Decode(&found); err != nil {
-		return nil, fmt.Errorf("could not read GIPHY's answer: %w", withoutURL(err))
+	}.Encode(), &found); err != nil {
+		return nil, err
 	}
 
 	gifs := []GIF{}
@@ -125,15 +97,6 @@ func (c *Client) Search(ctx context.Context, query string) ([]GIF, error) {
 		gifs = append(gifs, gif)
 	}
 	return gifs, nil
-}
-
-// Go's HTTP errors quote the whole URL, and the key is in it.
-func withoutURL(err error) error {
-	var urlError *url.Error
-	if errors.As(err, &urlError) {
-		return urlError.Err
-	}
-	return err
 }
 
 func firstOf(renditions map[string]rendition, names ...string) Image {

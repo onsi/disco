@@ -46,10 +46,10 @@ var _ = Describe("Client", func() {
 		client = NewClientFor(server.URL()+"/search", key, Timeout)
 	})
 
-	It("asks for a dozen PG results", func() {
+	It("asks for plenty of PG results at once", func() {
 		server.AppendHandlers(ghttp.CombineHandlers(
 			ghttp.VerifyRequest(http.MethodGet, "/search"),
-			ghttp.VerifyForm(url.Values{"api_key": {key}, "q": {"turkey & pie"}, "rating": {"pg"}, "limit": {"12"}}),
+			ghttp.VerifyForm(url.Values{"api_key": {key}, "q": {"turkey & pie"}, "rating": {"pg"}, "limit": {"48"}}),
 			ghttp.RespondWith(http.StatusOK, `{"data": []}`),
 		))
 		Ω(client.Search(GinkgoT().Context(), "turkey & pie")).Should(And(BeEmpty(), Not(BeNil())))

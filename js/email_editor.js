@@ -1,7 +1,10 @@
 import m from "mithril"
+import { MemeMaker } from "./meme_maker.js"
 
 const PREVIEW_DELAY = 300
 const QUICK_EMOJI = ["🥏", "🎉", "📣", "☀️", "❄️", "🌧️", "🦃", "🎄", "🎃", "🔥", "💪", "😕"]
+
+const GIF_TABS = [{ name: "search", label: "Search" }, { name: "meme", label: "Make a meme" }]
 
 const noGIF = () => ({ url: "", alt: "", width: 0, height: 0 })
 const standard = () => ({ subject: "", emoji: "", headline: "", message: "", gif: noGIF() })
@@ -181,6 +184,13 @@ export class EmailEditor {
         this.pickingEmoji = false
         this.query = ""
         this.search = null
+        this.gifTab = "search"
+        this.openedMemes = false
+    }
+
+    openGIFTab(name) {
+        this.gifTab = name
+        this.openedMemes = this.openedMemes || name == "meme"
     }
 
     edit(change, transform) {
@@ -195,7 +205,7 @@ export class EmailEditor {
     async searchGIFs(attrs) {
         const query = this.query.trim()
         if (!query || (this.search && this.search.busy)) return
-        this.search = { query: query, busy: true, gifs: [], error: null }
+        this.search = { id: this.search ? this.search.id + 1 : 0, query: query, busy: true, gifs: [], error: null }
         try {
             this.search.gifs = await attrs.searchGIFs(query)
         } catch (e) {
@@ -312,7 +322,7 @@ export class EmailEditor {
                     m("button#gif-remove.quiet", { onclick: () => change({ gif: noGIF() }) }, "Remove"),
                 ),
             ),
-            attrs.searchGIFs && this.gifSearch(attrs, draft, change),
+            attrs.searchGIFs ? this.gifTabs(attrs, draft, change) : this.memeMaker(draft, change),
             m("label.editor-hint", { for: "gif-address" }, attrs.searchGIFs ? "Or paste a GIF's address" : "Paste a GIF's address"),
             m("input#gif-address", {
                 type: "text",
@@ -326,6 +336,44 @@ export class EmailEditor {
         )
     }
 
+    gifTabs(attrs, draft, change) {
+        // Both panels stay on the page, so that each keeps what was typed and found in it.
+        const panel = (name, content) => m("", {
+            id: "gif-panel-" + name,
+            role: "tabpanel",
+            "aria-labelledby": "gif-tab-" + name,
+            hidden: name != this.gifTab,
+        }, content)
+        return [
+            m(".gif-tabs", {
+                role: "tablist",
+                "aria-label": "Where the GIF comes from",
+                onkeydown: (e) => {
+                    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key]
+                    if (!step) return
+                    e.preventDefault()
+                    const from = GIF_TABS.findIndex(tab => tab.name == this.gifTab)
+                    const to = GIF_TABS[(from + step + GIF_TABS.length) % GIF_TABS.length]
+                    this.openGIFTab(to.name)
+                    document.getElementById("gif-tab-" + to.name).focus()
+                },
+            }, GIF_TABS.map(tab => m("button.gif-tab", {
+                id: "gif-tab-" + tab.name,
+                role: "tab",
+                "aria-selected": String(tab.name == this.gifTab),
+                "aria-controls": "gif-panel-" + tab.name,
+                tabindex: tab.name == this.gifTab ? 0 : -1,
+                onclick: () => this.openGIFTab(tab.name),
+            }, tab.label))),
+            panel("search", this.gifSearch(attrs, draft, change)),
+            panel("meme", this.openedMemes && this.memeMaker(draft, change)),
+        ]
+    }
+
+    memeMaker(draft, change) {
+        return m(MemeMaker, { chosen: draft.gif.url, onuse: (gif) => change({ gif: gif }) })
+    }
+
     gifSearch(attrs, draft, change) {
         const search = this.search
         return m("#gif-search",
@@ -334,28 +382,32 @@ export class EmailEditor {
                     type: "text",
                     enterkeyhint: "search",
                     autocomplete: "off",
-                    "aria-label": "Search GIPHY",
-                    placeholder: "Search GIPHY",
+                    "aria-label": "Search GIFs and memes",
+                    placeholder: "Search GIFs and memes",
                     maxLength: 50,
                     value: this.query,
                     oninput: (e) => { this.query = e.target.value },
                 }),
                 m("button#gif-go", { type: "submit", disabled: !!search && search.busy }, search && search.busy ? "Searching…" : "Search"),
             ),
-            m("a.giphy-mark", { href: "https://giphy.com", target: "_blank", rel: "noopener" },
-                m("img", { src: "/img/powered-by-giphy.png", alt: "Powered by GIPHY", width: 160 })),
+            m(".gif-credits",
+                m("a.giphy-mark", { href: "https://giphy.com", target: "_blank", rel: "noopener" },
+                    m("img", { src: "/img/powered-by-giphy.png", alt: "Powered by GIPHY", width: 160 })),
+                m("a.klipy-mark", { href: "https://klipy.com", target: "_blank", rel: "noopener" }, "Powered by KLIPY"),
+            ),
             m("#gif-status", { role: "status" },
                 search && search.error && m("#gif-error.editor-error", search.error),
                 search && !search.busy && !search.error && search.gifs.length == 0 &&
                     m("#gif-none.editor-hint", `No GIFs for “${search.query}”.  Try other words.`),
             ),
-            search && search.gifs.length > 0 && m("#gif-results.gif-results", search.gifs.map(gif =>
+            // The key gives each search a new element, so its results start scrolled to the top.
+            search && search.gifs.length > 0 && [m("#gif-results.gif-results", { key: search.id }, search.gifs.map(gif =>
                 m("button.gif-result", {
                     "aria-label": gif.alt || "GIF",
                     "aria-pressed": String(gif.image.url == draft.gif.url),
                     onclick: () => change({ gif: { url: gif.image.url, alt: gif.alt, width: gif.image.width, height: gif.image.height } }),
                 }, m("img", { src: gif.thumbnail.url, alt: "", width: gif.thumbnail.width || undefined, height: gif.thumbnail.height || undefined })),
-            )),
+            ))],
         )
     }
 

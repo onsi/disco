@@ -3,6 +3,8 @@ package saturdaydisco_test
 import (
 	"errors"
 	"fmt"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/onsi/biloba"
@@ -50,6 +52,24 @@ var _ = Describe("Editing the week's emails on the Saturday dashboard", func() {
 			Thumbnail: giphy.Image{URL: fmt.Sprintf("https://media.example.com/small-%d.gif", n), Width: 100, Height: 56},
 			Image:     giphy.Image{URL: fmt.Sprintf("https://media.example.com/turkey-%d.gif", n), Width: 480, Height: 270},
 		}
+	}
+
+	stubMemegen := func() {
+		b.StubRequest(HaveSuffix("api.memegen.link/templates/"), biloba.StubResponse{
+			Body: `[
+				{"id": "db", "name": "Distracted Boyfriend", "lines": 3, "keywords": [], "example": {"text": ["shiny new", "me", "old"]}},
+				{"id": "fry", "name": "Futurama Fry", "lines": 2, "keywords": ["Not Sure If"], "example": {"text": ["not sure if trolling", "or just stupid"]}},
+				{"id": "wallet", "name": "Patrick Star's Wallet", "lines": 8, "keywords": ["SpongeBob"], "example": {"text": []}}
+			]`,
+			Headers: map[string]string{"Content-Type": "application/json", "Access-Control-Allow-Origin": "*"},
+		})
+		b.StubRequest(HavePrefix("https://api.memegen.link/images/"), biloba.StubResponse{
+			Body:    `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="449"><rect width="600" height="449" fill="teal"/></svg>`,
+			Headers: map[string]string{"Content-Type": "image/svg+xml"},
+		})
+	}
+	memeTemplate := func(name string) string {
+		return `.meme-template[aria-label="` + name + `"]`
 	}
 
 	BeforeEach(func() {
@@ -342,10 +362,11 @@ var _ = Describe("Editing the week's emails on the Saturday dashboard", func() {
 			Ω(web.gifs.Queries()).Should(Equal([]string{"turkey"}))
 		})
 
-		It("searches, shows the credit GIPHY asks for, and puts the chosen GIF in the email until it's removed", func() {
+		It("searches, credits the services it searches, and puts the chosen GIF in the email until it's removed", func() {
 			web.gifs.SetGIFs(turkey(1), turkey(2), turkey(3))
 			openEditor()
 			Eventually(`.giphy-mark img[alt="Powered by GIPHY"]`).Should(b.Exist())
+			Eventually(".klipy-mark").Should(b.HaveInnerText("Powered by KLIPY"))
 			b.SetValue("#gif-query", "turkey")
 			b.Click("#gif-go")
 			Eventually(".gif-result img").Should(b.HaveCount(3))
@@ -370,6 +391,32 @@ var _ = Describe("Editing the week's emails on the Saturday dashboard", func() {
 			Ω(saved()).Should(BeEmpty())
 		})
 
+		It("scrolls through all the results in place, and starts a new search from the top", func() {
+			gifs := []giphy.GIF{}
+			for n := range 48 {
+				gifs = append(gifs, turkey(n+1))
+			}
+			web.gifs.SetGIFs(gifs...)
+			openEditor()
+			b.SetValue("#gif-query", "turkey")
+			b.Click("#gif-go")
+			Eventually(".gif-result").Should(b.HaveCount(48))
+
+			first, last := `.gif-result[aria-label="turkey 1"]`, `.gif-result[aria-label="turkey 48"]`
+			Eventually("#gif-results").Should(b.Encloses(first))
+			Eventually("#gif-results").ShouldNot(b.Overlaps(last))
+			b.ScrollIntoView(last, b.WithinScroller("#gif-results"))
+			Eventually("#gif-results").Should(b.Encloses(last))
+			b.Realistic().Click(last)
+			Eventually("#chosen-gif").Should(b.HaveInnerText(ContainSubstring("turkey 48")))
+			Eventually("#gif-results").Should(b.Encloses(last))
+
+			web.gifs.SetGIFs(gifs[:47]...)
+			b.Click("#gif-go")
+			Eventually(".gif-result").Should(b.HaveCount(47))
+			Eventually("#gif-results").Should(b.HaveScrollOffset(HaveField("Top", BeNumerically("==", 0))))
+		})
+
 		It("says so when nothing is found, when the hourly limit is used up, and when the search fails, and works again after", func() {
 			openEditor()
 			b.SetValue("#gif-query", "zzz")
@@ -392,16 +439,227 @@ var _ = Describe("Editing the week's emails on the Saturday dashboard", func() {
 			Eventually("#gif-error").ShouldNot(b.Exist())
 		})
 
-		It("takes a pasted address, and offers only that when there is no search", func() {
+		It("takes a pasted address, and offers memes without any tabs when there is no search", func() {
+			stubMemegen()
 			web.serve(nil)
 			openEditor()
 			Eventually("#gif-address").Should(b.Exist())
+			Eventually(".meme-template").Should(b.HaveCount(3))
+			Eventually(".gif-tabs").ShouldNot(b.Exist())
 			Eventually("#gif-search").ShouldNot(b.Exist())
 			b.SetValue("#gif-address", "https://media.example.com/pasted.gif")
 			Eventually(previewFrame).Should(haveHTML(ContainSubstring(`<img src="https://media.example.com/pasted.gif" alt="Animated GIF"`)))
 			b.Click("#editor-save")
 			Eventually("#editor-status").Should(b.HaveInnerText("Customized and saved"))
 			Ω(saved()).Should(Equal(Drafts{EmailInvitation: {GIF: scoreboard.GIF{URL: "https://media.example.com/pasted.gif"}}}))
+		})
+	})
+
+	Describe("making a meme", func() {
+		const preview = "#meme-preview"
+		const drawnMeme = "https://api.memegen.link/images/fry/not_sure_if_cloudy/_.jpg?width=600"
+		line := func(n int) string {
+			return fmt.Sprintf(`.meme-line[aria-label^="Line %d of"]`, n)
+		}
+		openMemes := func() {
+			GinkgoHelper()
+			openEditor()
+			b.Click("#gif-tab-meme")
+			Eventually(".meme-template").Should(b.HaveCount(3))
+		}
+		memeRequests := func() []string {
+			urls := []string{}
+			for _, request := range b.AllRequests().Filter(b.RequestMatching(ContainSubstring("memegen.link/images/fry/"))) {
+				urls = append(urls, request.URL)
+			}
+			return urls
+		}
+
+		It("has a tab of its own that loads nothing until it's opened, and each tab keeps what's in it", func() {
+			stubMemegen()
+			web.gifs.SetGIFs(turkey(1))
+			openEditor()
+			Eventually("#gif-tab-search").Should(b.HaveAttribute("aria-selected", "true"))
+			Eventually("#gif-panel-meme").Should(b.Exist())
+			Eventually("#gif-panel-meme").ShouldNot(b.BeVisible())
+			b.SetValue("#gif-query", "turkey")
+			b.Click("#gif-go")
+			Eventually(".gif-result").Should(b.HaveCount(1))
+			Ω(b.AllRequests().Filter(b.RequestMatching(ContainSubstring("memegen.link")))).Should(BeEmpty())
+
+			b.Click("#gif-tab-meme")
+			Eventually("#gif-tab-meme").Should(b.HaveAttribute("aria-selected", "true"))
+			Eventually("#gif-panel-search").ShouldNot(b.BeVisible())
+			Eventually(".meme-credit").Should(b.HaveProperty("href", "https://memegen.link/"))
+			b.Click(memeTemplate("Futurama Fry"))
+			b.SetValue(line(1), "not sure if cloudy")
+
+			b.Type("#gif-tab-meme", biloba.Keys.ArrowLeft)
+			Eventually("#gif-tab-search").Should(And(b.BeFocused(), b.HaveAttribute("aria-selected", "true")))
+			Eventually("#gif-panel-meme").ShouldNot(b.BeVisible())
+			Eventually("#gif-query").Should(b.HaveValue("turkey"))
+			Eventually("#gif-results").Should(b.BeVisible())
+
+			b.Type("#gif-tab-search", biloba.Keys.ArrowRight)
+			Eventually("#gif-tab-meme").Should(b.BeFocused())
+			Eventually(line(1)).Should(And(b.BeVisible(), b.HaveValue("not sure if cloudy")))
+			Ω(b.AllRequests().Filter(b.RequestMatching(HaveSuffix("memegen.link/templates/")))).Should(HaveLen(1))
+		})
+
+		It("finds memes by name or by what they're known for", func() {
+			stubMemegen()
+			openMemes()
+			b.SetValue("#meme-filter", "boyfriend DIST")
+			Eventually(".meme-template").Should(And(b.HaveCount(1), b.HaveAttribute("aria-label", "Distracted Boyfriend")))
+			b.SetValue("#meme-filter", "not sure")
+			Eventually(".meme-template").Should(And(b.HaveCount(1), b.HaveAttribute("aria-label", "Futurama Fry")))
+			b.SetValue("#meme-filter", "zzz")
+			Eventually("#meme-none").Should(b.HaveInnerText(ContainSubstring("No memes called “zzz”")))
+			Eventually(".meme-template").ShouldNot(b.Exist())
+			b.SetValue("#meme-filter", "")
+			Eventually(".meme-template").Should(b.HaveCount(3))
+		})
+
+		It("shows more memes as the boss scrolls, and starts a new filter from the top", func() {
+			memes := []string{}
+			for n := range 70 {
+				memes = append(memes, fmt.Sprintf(`{"id": "m%d", "name": "Meme %d", "lines": 1, "keywords": [], "example": {"text": []}}`, n+1, n+1))
+			}
+			b.StubRequest(HaveSuffix("api.memegen.link/templates/"), biloba.StubResponse{
+				Body:    "[" + strings.Join(memes, ",") + "]",
+				Headers: map[string]string{"Content-Type": "application/json", "Access-Control-Allow-Origin": "*"},
+			})
+			stubMemegen()
+			openEditor()
+			b.Click("#gif-tab-meme")
+			Eventually(".meme-template").Should(b.HaveCount(30))
+			b.ScrollIntoView(memeTemplate("Meme 30"), b.WithinScroller("#meme-templates"))
+			Eventually(".meme-template").Should(b.HaveCount(60))
+			b.ScrollIntoView(memeTemplate("Meme 60"), b.WithinScroller("#meme-templates"))
+			Eventually(".meme-template").Should(b.HaveCount(70))
+
+			b.SetValue("#meme-filter", "meme")
+			Eventually(".meme-template").Should(b.HaveCount(30))
+			Eventually("#meme-templates").Should(b.HaveScrollOffset(HaveField("Top", BeNumerically("==", 0))))
+		})
+
+		It("asks for each line of the meme, and keeps the words when the boss tries another", func() {
+			stubMemegen()
+			openMemes()
+			b.Click(memeTemplate("Futurama Fry"))
+			Eventually(memeTemplate("Futurama Fry")).Should(b.HaveAttribute("aria-pressed", "true"))
+			Eventually(".meme-line").Should(b.HaveCount(2))
+			Eventually(line(2)).Should(b.HaveAttribute("placeholder", "Such as: or just stupid"))
+			b.SetValue(line(1), "sun")
+
+			b.Click(memeTemplate("Distracted Boyfriend"))
+			Eventually(".meme-line").Should(b.HaveCount(3))
+			Eventually(line(1)).Should(b.HaveValue("sun"))
+			Eventually(preview).Should(b.HaveAttribute("src", "https://api.memegen.link/images/db/sun/_/_.jpg?width=600"))
+		})
+
+		It("spells every character the way Memegen reads it", func() {
+			clock := b.InstallClock(time.Now())
+			stubMemegen()
+			openMemes()
+			b.Click(memeTemplate("Patrick Star's Wallet"))
+			spelled := []string{}
+			for i, caption := range []struct{ text, spelling string }{
+				{`a_b c-d`, `a__b_c--d`},
+				{`why? me & 5%`, `why~q_me_~a_5~p`},
+				{`#1 and/or \`, `~h1_and~sor_~b`},
+				{`<3 > "it's"`, `~l3_~g_''it's''`},
+				{`  `, `_`},
+				{`..`, `.._`},
+				{`🥏 café+`, `%F0%9F%A5%8F_caf%C3%A9%2B`},
+				{`wow...`, `wow...`},
+			} {
+				b.SetValue(line(i+1), caption.text)
+				spelled = append(spelled, caption.spelling)
+			}
+			clock.FastForward(time.Second)
+			Eventually(preview).Should(b.HaveAttribute("src", "https://api.memegen.link/images/wallet/"+strings.Join(spelled, "/")+".jpg?width=600"))
+		})
+
+		It("draws the meme once the boss stops typing, and won't use one it hasn't shown", func() {
+			start := time.Now()
+			clock := b.InstallClock(start)
+			stubMemegen()
+			openMemes()
+			b.Click(memeTemplate("Futurama Fry"))
+			Eventually("#meme-use").Should(b.BeEnabled())
+			Eventually(memeRequests).Should(HaveLen(1))
+
+			clock.PauseAt(start.Add(time.Hour))
+			for _, words := range []string{"n", "not", "not sure if cloudy"} {
+				b.SetValue(line(1), words)
+				clock.RunFor(400 * time.Millisecond)
+			}
+			Eventually("#meme-use").Should(b.HaveProperty("disabled", true))
+			Consistently(memeRequests).Should(HaveLen(1))
+
+			clock.Resume()
+			Eventually(memeRequests).Should(HaveExactElements(HaveSuffix("/fry/_/_.jpg?width=600"), Equal(drawnMeme)))
+			Eventually("#meme-use").Should(b.BeEnabled())
+		})
+
+		It("puts the meme in the email, still or animated, until it's removed", func() {
+			clock := b.InstallClock(time.Now())
+			stubMemegen()
+			openMemes()
+			b.Click(memeTemplate("Futurama Fry"))
+			b.SetValue(line(1), "not sure if cloudy")
+			clock.FastForward(time.Second)
+			Eventually(preview).Should(b.HaveAttribute("src", drawnMeme))
+			b.Click("#meme-use")
+			Eventually("#meme-use").Should(b.HaveProperty("disabled", true))
+			Eventually("#chosen-gif").Should(b.HaveInnerText(ContainSubstring("Futurama Fry: not sure if cloudy")))
+			Eventually("#gif-address").Should(b.HaveValue(drawnMeme))
+			Eventually(previewFrame).Should(haveHTML(ContainSubstring(`<img src="` + drawnMeme + `" alt="Futurama Fry: not sure if cloudy"`)))
+			b.Click("#editor-save")
+			Eventually("#editor-status").Should(b.HaveInnerText("Customized and saved"))
+			Ω(saved()).Should(Equal(Drafts{EmailInvitation: {GIF: scoreboard.GIF{URL: drawnMeme, Alt: "Futurama Fry: not sure if cloudy", Width: 600, Height: 449}}}))
+
+			b.Click("#meme-animated")
+			animated := "https://api.memegen.link/images/fry/not_sure_if_cloudy/_.gif?width=480"
+			Eventually(preview).Should(b.HaveAttribute("src", animated))
+			b.Click("#meme-use")
+			Eventually(previewFrame).Should(haveHTML(ContainSubstring(animated)))
+
+			b.Click("#gif-remove")
+			Eventually("#chosen-gif").ShouldNot(b.Exist())
+			Eventually("#meme-use").Should(b.BeEnabled())
+		})
+
+		It("says when the memes can't be loaded, and tries again", func() {
+			var down atomic.Bool
+			down.Store(true)
+			b.StubRequest(Satisfy(func(url string) bool {
+				return down.Load() && strings.HasSuffix(url, "memegen.link/templates/")
+			}), biloba.StubResponse{Status: 503, Headers: map[string]string{"Access-Control-Allow-Origin": "*"}})
+			stubMemegen()
+			openEditor()
+			b.Click("#gif-tab-meme")
+			Eventually("#meme-failed").Should(b.HaveInnerText(ContainSubstring("couldn't be loaded")))
+			Eventually(".meme-template").ShouldNot(b.Exist())
+
+			down.Store(false)
+			b.Click("#meme-retry")
+			Eventually(".meme-template").Should(b.HaveCount(3))
+			Eventually("#meme-failed").ShouldNot(b.Exist())
+		})
+
+		It("says when a meme can't be drawn, and doesn't offer to use it", func() {
+			b.StubRequest(ContainSubstring("memegen.link/images/fry/"), biloba.StubResponse{Status: 500})
+			stubMemegen()
+			openMemes()
+			b.Click(memeTemplate("Futurama Fry"))
+			Eventually("#meme-undrawable").Should(b.Exist())
+			Eventually("#meme-use").Should(b.HaveProperty("disabled", true))
+
+			b.Click(memeTemplate("Distracted Boyfriend"))
+			Eventually("#meme-undrawable").ShouldNot(b.Exist())
+			Eventually("#meme-use").Should(b.BeEnabled())
 		})
 	})
 
@@ -436,6 +694,7 @@ var _ = Describe("Editing the week's emails on the Saturday dashboard", func() {
 	})
 
 	It("fits a phone, with the preview below the form, and sits side by side on a desktop", func() {
+		stubMemegen()
 		web.gifs.SetGIFs(turkey(1), turkey(2), turkey(3))
 		b.SetWindowSize(375, 800, b.Mobile(), b.TouchScreen())
 		openEditor()
@@ -447,6 +706,14 @@ var _ = Describe("Editing the week's emails on the Saturday dashboard", func() {
 			Eventually("#emails-section").Should(b.Encloses(inside))
 		}
 		Eventually("#editor-preview").Should(b.BeBelow(".editor-form"))
+
+		b.Click("#gif-tab-meme")
+		b.Click(memeTemplate("Patrick Star's Wallet"))
+		Eventually("#meme-use").Should(b.BeEnabled())
+		Eventually(`document.documentElement.scrollWidth`).Should(b.EvaluateTo(BeNumerically("==", 375)))
+		for _, inside := range []string{".gif-tabs", "#meme-templates", "#meme-editor", "#meme-preview", "#meme-use"} {
+			Eventually("#emails-section").Should(b.Encloses(inside))
+		}
 
 		b.SetWindowSize(1280, 900)
 		Eventually("#editor-preview").Should(b.BeRightOf(".editor-form"))

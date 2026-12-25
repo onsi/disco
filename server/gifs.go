@@ -20,7 +20,7 @@ func (s *Server) searchGIFs(c *echo.Context) error {
 	}
 	gifs, err := s.gifs.Search(c.Request().Context(), query)
 	if errors.Is(err, giphy.ErrRateLimited) {
-		return c.String(http.StatusTooManyRequests, "That's all the GIF searches GIPHY allows for now. Try again in an hour, or paste a GIF's address.")
+		return c.String(http.StatusTooManyRequests, "That's all the GIF searches allowed for now. Try again in an hour, or paste a GIF's address.")
 	}
 	if err != nil {
 		s.e.Logger.Error("GIF search failed", "error", err.Error())
